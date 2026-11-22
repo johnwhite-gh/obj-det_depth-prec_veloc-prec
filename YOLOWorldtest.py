@@ -1,8 +1,5 @@
 import argparse
-import sys
 import time
-import cv2
-import numpy as np
 
 from ultralytics import YOLO
 
@@ -63,6 +60,12 @@ def parse_args():
         "--save",
         action="store_true",
         help="是否保存检测结果图片"
+    )
+
+    parser.add_argument(
+        "--show",
+        action="store_true",
+        help="是否显示带检测框和置信度的结果"
     )
 
     parser.add_argument(
@@ -148,7 +151,7 @@ def print_results(results, model):
     print("-" * 60)
 
 
-def run_once(model, source, classes, params, save=False):
+def run_once(model, source, classes, params, save=False, show=False):
     if classes is not None:
         model.set_classes(classes)
         print(f"已设置检测类别：{classes}")
@@ -162,6 +165,7 @@ def run_once(model, source, classes, params, save=False):
         conf=params["conf"],
         iou=params["iou"],
         imgsz=params["imgsz"],
+        show=show,
         verbose=False
     )
 
@@ -176,7 +180,7 @@ def run_once(model, source, classes, params, save=False):
             print(f"结果已保存：{save_path}")
 
 
-def interactive_mode(model, classes, params, save=False):
+def interactive_mode(model, classes, params, save=False, show=False):
     print("进入交互式终端模式。")
     print("输入 /help 查看帮助，输入 /quit 退出。")
 
@@ -200,6 +204,8 @@ def interactive_mode(model, classes, params, save=False):
             print("/params     修改 conf/iou/imgsz")
             print("/save on    开启保存结果")
             print("/save off   关闭保存结果")
+            print("/show on    开启结果可视化")
+            print("/show off   关闭结果可视化")
             print("/quit       退出")
             print("其他输入会被当作检测源：")
             print("图片：/path/to/test.jpg")
@@ -243,6 +249,26 @@ def interactive_mode(model, classes, params, save=False):
                 print("已关闭保存结果。")
             continue
 
+        if source == "/show":
+            mode = input("on/off > ").strip().lower()
+            if mode == "on":
+                show = True
+                print("已开启结果可视化。")
+            elif mode == "off":
+                show = False
+                print("已关闭结果可视化。")
+            continue
+
+        if source.startswith("/show "):
+            mode = source.split()[-1].lower()
+            if mode == "on":
+                show = True
+                print("已开启结果可视化。")
+            elif mode == "off":
+                show = False
+                print("已关闭结果可视化。")
+            continue
+
         if source.isdigit():
             source = int(source)
 
@@ -251,7 +277,8 @@ def interactive_mode(model, classes, params, save=False):
             source=source,
             classes=classes,
             params=params,
-            save=save
+            save=save,
+            show=show
         )
 
 
@@ -290,14 +317,16 @@ def main():
             source=args.source,
             classes=classes,
             params=params,
-            save=save
+            save=save,
+            show=args.show
         )
     elif args.interactive:
         interactive_mode(
             model=model,
             classes=classes,
             params=params,
-            save=save
+            save=save,
+            show=args.show
         )
     else:
         # 默认也进入交互模式
@@ -305,7 +334,8 @@ def main():
             model=model,
             classes=classes,
             params=params,
-            save=save
+            save=save,
+            show=args.show
         )
 
 
