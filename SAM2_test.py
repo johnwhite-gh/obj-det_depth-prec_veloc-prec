@@ -86,7 +86,6 @@ def is_video_source(source):
 
 def render_segmentation(image, boxes, masks, model):
     image_height, image_width = image.shape[:2]
-    color_layer = np.zeros_like(image)
     binary_masks = masks.astype(bool)
 
     if len(binary_masks) != len(boxes):
@@ -94,18 +93,30 @@ def render_segmentation(image, boxes, masks, model):
             f"SAM2 返回了 {len(binary_masks)} 个掩膜，但 YOLO 检测到 {len(boxes)} 个目标。"
         )
 
-    for index, mask in enumerate(binary_masks):
+    clipped_masks = []
+    for box, mask in zip(boxes, binary_masks):
         if mask.shape != (image_height, image_width):
             raise ValueError(
                 f"SAM2 掩膜尺寸 {mask.shape} 与原图尺寸 "
                 f"{(image_height, image_width)} 不一致。"
             )
-        color = COLORS[index % len(COLORS)]
-        color_layer[mask] = color
+        x1, y1, x2, y2 = box.xyxy[0].cpu().numpy().astype(int)
+        x1 = max(0, min(x1, image_width))
+        y1 = max(0, min(y1, image_height))
+        x2 = max(0, min(x2, image_width))
+        y2 = max(0, min(y2, image_height))
+        clipped_mask = np.zeros_like(mask)
+        if x1 < x2 and y1 < y2:
+            clipped_mask[y1:y2, x1:x2] = mask[y1:y2, x1:x2]
+        clipped_masks.append(clipped_mask)
 
-    rendered = cv2.addWeighted(image, 0.58, color_layer, 0.42, 0)
+    rendered = image.copy()
+    if clipped_masks:
+        object_mask = np.logical_or.reduce(clipped_masks)
+        inverted_image = cv2.bitwise_not(image)
+        rendered[object_mask] = inverted_image[object_mask]
 
-    for index, (box, mask) in enumerate(zip(boxes, binary_masks)):
+    for index, (box, mask) in enumerate(zip(boxes, clipped_masks)):
         color = COLORS[index % len(COLORS)]
         contours, _ = cv2.findContours(
             mask.astype(np.uint8),
