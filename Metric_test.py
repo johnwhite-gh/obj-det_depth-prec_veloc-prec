@@ -1,5 +1,6 @@
 import argparse
 import importlib.util
+import math
 from pathlib import Path
 import time
 
@@ -59,7 +60,6 @@ def parse_args():
     parser.add_argument("--conf", type=float, default=0.25, help="YOLO 置信度阈值")
     parser.add_argument("--iou", type=float, default=0.7, help="YOLO NMS IoU 阈值")
     parser.add_argument("--imgsz", type=int, default=640, help="YOLO 输入尺寸")
-    parser.add_argument("--device", default="0", help="推理设备：GPU 索引（如 0）或 cpu")
     parser.add_argument(
         "--focal-length",
         type=float,
@@ -72,8 +72,20 @@ def parse_args():
         default=30.0,
         help="深度彩图显示范围上限，单位米；只影响着色，不改变深度估计"
     )
-    parser.add_argument("--save", action="store_true", help="保存分割图、深度图及原始深度数组")
-    parser.add_argument("--show", action="store_true", help="显示分割结果和深度图")
+    save_group = parser.add_mutually_exclusive_group()
+    save_group.add_argument(
+        "--save",
+        dest="save",
+        action="store_true",
+        help="保存分割图、完整深度图及米制深度数组（默认）"
+    )
+    save_group.add_argument(
+        "--no-save",
+        dest="save",
+        action="store_false",
+        help="不保存结果"
+    )
+    parser.set_defaults(save=True)
     parser.add_argument(
         "--output-dir",
         type=Path,
@@ -81,26 +93,6 @@ def parse_args():
         help="保存结果的目录"
     )
     return parser.parse_args()
-
-
-def get_metric_device(requested_device):
-    if requested_device == "cpu":
-        return torch.device("cpu")
-
-    if not torch.cuda.is_available():
-        print("CUDA 不可用，Metric3D 将使用 CPU 推理。")
-        return torch.device("cpu")
-
-    if requested_device.isdigit():
-        device = torch.device(f"cuda:{requested_device}")
-    else:
-        device = torch.device(requested_device)
-
-    if device.type == "cuda" and device.index is not None:
-        if device.index >= torch.cuda.device_count():
-            print(f"CUDA 设备 {device.index} 不存在，Metric3D 将使用 CPU 推理。")
-            return torch.device("cpu")
-    return device
 
 
 def validate_metric3d_setup(repo_path):
@@ -118,7 +110,7 @@ def validate_metric3d_setup(repo_path):
     return repo_path
 
 
-def load_metric_model(repo_path, model_name, checkpoint_path, device):
+def load_metric_model(repo_path, model_name, checkpoint_path):
     repo_path = validate_metric3d_setup(repo_path)
 
     use_official_weights = checkpoint_path is None
@@ -149,21 +141,44 @@ def load_metric_model(repo_path, model_name, checkpoint_path, device):
                 f"unexpected={len(load_result.unexpected_keys)}"
             )
 
-    try:
-        model.to(device)
-    except RuntimeError as error:
-        if device.type == "cpu":
-            raise
-        print(f"Metric3D 无法使用 {device}：{error}，改用 CPU。")
-        device = torch.device("cpu")
-        model.to(device)
-
+    model.to("cpu")
+    configure_metric3d_cpu_compat(model)
     model.eval()
-    print(f"Metric3D 模型已加载：{model_name}，设备={device}")
-    return model, device
+    print(f"Metric3D 模型已加载：{model_name}，设备=CPU")
+    return model
 
 
-def prepare_metric_input(image_bgr, device):
+def configure_metric3d_cpu_compat(model):
+    decoder = model.depth_model.decoder
+    depth_regressor = decoder.depth_regressor
+    min_depth = decoder.min_val
+    max_depth = decoder.max_val
+
+    def get_bins(bins_num):
+        device = depth_regressor[0].weight.device
+        bins = torch.linspace(
+            math.log(min_depth),
+            math.log(max_depth),
+            bins_num,
+            device=device
+        )
+        return torch.exp(bins)
+
+    def create_mesh_grid(height, width, batch, device=None, set_buffer=True):
+        if device is None:
+            device = depth_regressor[0].weight.device
+        y, x = torch.meshgrid(
+            torch.arange(height, dtype=torch.float32, device=device),
+            torch.arange(width, dtype=torch.float32, device=device),
+            indexing="ij"
+        )
+        return torch.stack((x, y)).unsqueeze(0).repeat(batch, 1, 1, 1)
+
+    decoder.get_bins = get_bins
+    decoder.create_mesh_grid = create_mesh_grid
+
+
+def prepare_metric_input(image_bgr):
     image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
     original_height, original_width = image_rgb.shape[:2]
     target_height, target_width = METRIC_INPUT_SIZE
@@ -195,13 +210,13 @@ def prepare_metric_input(image_bgr, device):
     image_tensor = torch.from_numpy(padded.transpose(2, 0, 1).copy()).float()
     mean = torch.tensor(RGB_MEAN, dtype=torch.float32)[:, None, None]
     std = torch.tensor(RGB_STD, dtype=torch.float32)[:, None, None]
-    image_tensor = ((image_tensor - mean) / std).unsqueeze(0).to(device)
+    image_tensor = ((image_tensor - mean) / std).unsqueeze(0)
     padding = (pad_top, pad_bottom, pad_left, pad_right)
     return image_tensor, scale, padding
 
 
-def predict_metric_depth(model, image_bgr, focal_length, device):
-    image_tensor, resize_scale, padding = prepare_metric_input(image_bgr, device)
+def predict_metric_depth(model, image_bgr, focal_length):
+    image_tensor, resize_scale, padding = prepare_metric_input(image_bgr)
     with torch.inference_mode():
         prediction, _, _ = model.inference({"input": image_tensor})
 
@@ -235,7 +250,7 @@ def predict_metric_depth(model, image_bgr, focal_length, device):
     return depth.cpu().numpy().astype(np.float32)
 
 
-def predict_sam_masks(sam_model, detection, sam_device):
+def predict_sam_masks(sam_model, detection):
     boxes = detection.boxes
     height, width = detection.orig_img.shape[:2]
     if boxes is None or len(boxes) == 0:
@@ -245,7 +260,7 @@ def predict_sam_masks(sam_model, detection, sam_device):
         source=detection.orig_img,
         bboxes=boxes.xyxy.cpu().numpy().tolist(),
         conf=0.0,
-        device=sam_device,
+        device="cpu",
         verbose=False
     )
     if not sam_results or sam_results[0].masks is None:
@@ -347,26 +362,15 @@ def draw_depth_estimates(image, boxes, estimates):
     return rendered
 
 
-def make_masked_depth_visualization(depth, masks, display_max):
+def make_depth_visualization(depth, display_max):
     height, width = depth.shape
-    depth_visual = np.zeros((height, width, 3), dtype=np.uint8)
-    if not masks:
-        return depth_visual, np.zeros((height, width), dtype=np.float32)
-
-    object_mask = np.logical_or.reduce(masks)
-    valid_mask = (
-        object_mask
-        & np.isfinite(depth)
-        & (depth > 0)
-        & (depth <= METRIC_MAX_DEPTH_METERS)
-    )
-    scaled_depth = np.clip(depth / display_max, 0.0, 1.0)
+    valid_mask = np.isfinite(depth) & (depth > 0) & (depth <= METRIC_MAX_DEPTH_METERS)
+    valid_depth = np.where(valid_mask, depth, 0.0).astype(np.float32)
+    scaled_depth = np.clip(valid_depth / display_max, 0.0, 1.0)
     grayscale = (scaled_depth * 255).astype(np.uint8)
     color_depth = cv2.applyColorMap(grayscale, cv2.COLORMAP_TURBO)
-    depth_visual[valid_mask] = color_depth[valid_mask]
-    masked_depth = np.zeros((height, width), dtype=np.float32)
-    masked_depth[valid_mask] = depth[valid_mask]
-    return depth_visual, masked_depth
+    color_depth[~valid_mask] = 0
+    return color_depth, valid_depth
 
 
 def print_depth_estimates(estimates, focal_length):
@@ -399,26 +403,26 @@ def output_stem(source):
     return stem or "stream"
 
 
-def save_results(output_dir, stem, frame_index, segmentation, depth_visual, masked_depth):
+def save_results(output_dir, stem, frame_index, segmentation, depth_visual, depth_map):
     output_dir.mkdir(parents=True, exist_ok=True)
     prefix = output_dir / f"{stem}_{frame_index:06d}"
     segmentation_path = prefix.with_name(prefix.name + "_segmentation.jpg")
-    depth_image_path = prefix.with_name(prefix.name + "_masked_depth.png")
-    depth_array_path = prefix.with_name(prefix.name + "_masked_depth_m.npy")
+    depth_image_path = prefix.with_name(prefix.name + "_depth_map.png")
+    depth_array_path = prefix.with_name(prefix.name + "_depth_map_m.npy")
 
     if not cv2.imwrite(str(segmentation_path), segmentation):
         raise OSError(f"无法保存分割结果：{segmentation_path}")
     if not cv2.imwrite(str(depth_image_path), depth_visual):
         raise OSError(f"无法保存深度彩图：{depth_image_path}")
-    np.save(depth_array_path, masked_depth)
+    np.save(depth_array_path, depth_map)
     print(f"分割结果已保存：{segmentation_path.resolve()}")
-    print(f"掩膜深度彩图已保存：{depth_image_path.resolve()}")
-    print(f"米制深度数组已保存：{depth_array_path.resolve()}")
+    print(f"完整深度彩图已保存：{depth_image_path.resolve()}")
+    print(f"完整米制深度数组已保存：{depth_array_path.resolve()}")
 
 
 def run_once(yolo_model, sam_model, metric_model, source, classes, params,
-             yolo_device, sam_device, metric_device, focal_length,
-             depth_display_max, save=False, show=False, output_dir=Path("metric_results")):
+             focal_length, depth_display_max, save=True,
+             output_dir=Path("metric_results")):
     if classes is not None:
         yolo_model.set_classes(classes)
         print(f"已设置检测类别：{classes}")
@@ -430,11 +434,10 @@ def run_once(yolo_model, sam_model, metric_model, source, classes, params,
         conf=params["conf"],
         iou=params["iou"],
         imgsz=params["imgsz"],
-        device=yolo_device,
+        device="cpu",
         stream=True,
         verbose=False
     )
-    video_source = SAM2.is_video_source(source)
     stem = output_stem(source)
     frame_index = 0
     try:
@@ -447,15 +450,14 @@ def run_once(yolo_model, sam_model, metric_model, source, classes, params,
             else:
                 box_items = list(boxes)
 
-            masks = predict_sam_masks(sam_model, detection, sam_device)
+            masks = predict_sam_masks(sam_model, detection)
             clipped_masks = clip_masks_to_boxes(
                 masks, box_items, detection.orig_img.shape
             )
             depth = predict_metric_depth(
                 metric_model,
                 detection.orig_img,
-                focal_length,
-                metric_device
+                focal_length
             )
             estimates = estimate_object_depths(
                 depth, clipped_masks, box_items, yolo_model
@@ -471,8 +473,8 @@ def run_once(yolo_model, sam_model, metric_model, source, classes, params,
             segmentation = draw_depth_estimates(
                 segmentation, box_items, estimates
             )
-            depth_visual, masked_depth = make_masked_depth_visualization(
-                depth, clipped_masks, depth_display_max
+            depth_visual, depth_map = make_depth_visualization(
+                depth, depth_display_max
             )
 
             if save:
@@ -482,28 +484,18 @@ def run_once(yolo_model, sam_model, metric_model, source, classes, params,
                     frame_index,
                     segmentation,
                     depth_visual,
-                    masked_depth
+                    depth_map
                 )
 
-            if show:
-                cv2.imshow("YOLO + SAM2 segmentation and depth", segmentation)
-                cv2.imshow("Metric3D masked depth (meters)", depth_visual)
-                key = cv2.waitKey(1 if video_source else 0) & 0xFF
-                if key in (ord("q"), 27):
-                    print("已停止当前输入源。")
-                    break
     finally:
         detections.close()
-        if show:
-            cv2.destroyAllWindows()
 
     print(f"处理帧数：{frame_index}")
     print(f"检测、分割和深度估计耗时：{time.time() - start:.3f}s")
 
 
 def interactive_mode(yolo_model, sam_model, metric_model, classes, params,
-                     yolo_device, sam_device, metric_device, focal_length,
-                     depth_display_max, save=False, show=False,
+                     focal_length, depth_display_max, save=True,
                      output_dir=Path("metric_results")):
     print("进入交互式终端模式。输入 /help 查看帮助，输入 /quit 退出。")
 
@@ -524,8 +516,8 @@ def interactive_mode(yolo_model, sam_model, metric_model, classes, params,
             print("/classes       修改 YOLO 检测类别")
             print("/params        修改 conf/iou/imgsz")
             print("/focal         修改相机 fx（像素）")
-            print("/show on|off   开启/关闭分割和深度窗口")
             print("/save on|off   开启/关闭分割图与深度图保存")
+            print("图片和深度图会保存到 metric_results/，程序不打开 GUI 窗口。")
             print("/quit          退出")
             print("其他输入会被当作图片、视频、摄像头索引或 RTSP 地址。")
             continue
@@ -555,18 +547,6 @@ def interactive_mode(yolo_model, sam_model, metric_model, classes, params,
             print(f"当前 fx：{focal_length:.1f}px")
             continue
 
-        if source == "/show" or source.startswith("/show "):
-            mode = (
-                input("on/off > ").strip().lower()
-                if source == "/show"
-                else source.split()[-1].lower()
-            )
-            if mode not in ("on", "off"):
-                print("请输入 on 或 off。")
-                continue
-            show = mode == "on"
-            print(f"已{'开启' if show else '关闭'}分割和深度显示。")
-            continue
         if source == "/save" or source.startswith("/save "):
             mode = (
                 input("on/off > ").strip().lower()
@@ -589,13 +569,9 @@ def interactive_mode(yolo_model, sam_model, metric_model, classes, params,
             source,
             classes,
             params,
-            yolo_device,
-            sam_device,
-            metric_device,
             focal_length,
             depth_display_max,
             save=save,
-            show=show,
             output_dir=output_dir
         )
 
@@ -610,14 +586,12 @@ def main():
     metric_repo = validate_metric3d_setup(args.metric3d_repo)
     yolo_model = YOLO(args.model)
     sam_model = SAM(args.sam_model)
-    yolo_device = SAM2.set_model_device(yolo_model, args.device, "YOLO-World")
-    sam_device = SAM2.set_model_device(sam_model, args.device, "SAM2")
-    metric_device = get_metric_device(args.device)
-    metric_model, metric_device = load_metric_model(
+    SAM2.set_model_device(yolo_model, "cpu", "YOLO-World")
+    SAM2.set_model_device(sam_model, "cpu", "SAM2")
+    metric_model = load_metric_model(
         metric_repo,
         args.metric_model,
-        args.metric_checkpoint,
-        metric_device
+        args.metric_checkpoint
     )
 
     if args.classes:
@@ -639,13 +613,9 @@ def main():
             source,
             classes,
             params,
-            yolo_device,
-            sam_device,
-            metric_device,
             args.focal_length,
             args.depth_display_max,
             save=args.save,
-            show=args.show,
             output_dir=args.output_dir
         )
     else:
@@ -655,13 +625,9 @@ def main():
             metric_model,
             classes,
             params,
-            yolo_device,
-            sam_device,
-            metric_device,
             args.focal_length,
             args.depth_display_max,
             save=args.save,
-            show=args.show,
             output_dir=args.output_dir
         )
 

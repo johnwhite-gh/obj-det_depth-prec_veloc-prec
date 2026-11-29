@@ -23,23 +23,31 @@ weights. For terminal interaction, omit `--source`; use `/classes`, `/params`,
 
 `Metric_test.py` runs YOLO-World detection, uses the detected boxes as SAM2
 prompts, and estimates Metric3D depth only inside each segmented object mask.
-It prints each object's median and mean depth in meters, shows the segmentation
-and masked depth visualization in separate windows, and optionally saves the
-segmentation image, colored depth image, and masked metric-depth `.npy` array.
+It prints each object's median and mean depth in meters, and saves the
+segmentation image, colored full-scene depth map, and metric-depth `.npy` array
+by default. It does not open GUI windows, so it works with
+`opencv-python-headless`.
 
 ```bash
 source /media/xubit/e2c4041c-1834-4b48-abc5-777ef313d40b/env_dip/bin/activate
-pip install -r /media/xubit/e2c4041c-1834-4b48-abc5-777ef313d40b/Metric3D/requirements_v2.txt
-python Metric_test.py --source test/animal_test.jpg --classes person --show --save
+python Metric_test.py --source test/animal_test.jpg --classes person
 ```
 
 The Metric3D repository defaults to
 `/media/xubit/e2c4041c-1834-4b48-abc5-777ef313d40b/Metric3D`. Metric3D ViT-Small
 is used by default. Its official pretrained checkpoint is downloaded on first
 run unless `--metric-checkpoint` points to a local checkpoint. Install the
-Metric3D ViT dependencies from that repository's `requirements_v2.txt` first.
+Metric3D ViT dependencies in the active environment. Use
+`opencv-python-headless` instead of `opencv-python`; the Metric3D requirements
+file includes the GUI OpenCV package, which should not be installed alongside
+the headless package. The workspace VS Code settings select the provided
+`env_dip` virtual environment.
 The estimated metric scale uses `fx=1000` pixels by default; provide the camera's
 horizontal focal length with `--focal-length` for better metric accuracy.
-Omit `--source` to use the interactive terminal commands, including `/focal`,
-`/classes`, `/params`, `/show on|off`, and `/save on|off`.
+All model inference is fixed to CPU; there is no GPU option. Depth results are saved under
+`metric_results/` by default; pass `--no-save` to disable saving. Omit
+`--source` to use the interactive terminal commands, including `/focal`,
+`/classes`, `/params`, and `/save on|off`.
+The program also adapts Metric3D's depth-bin and mesh-grid creation to the
+loaded model's CPU device.
 
