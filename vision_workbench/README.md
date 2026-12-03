@@ -1,0 +1,31 @@
+# Unified Vision Workbench
+
+This app combines the original image/camera interface with the video tracking
+workflow. It reuses the parent project's YOLO-World, SAM2, Metric3D, and camera
+calibration code and model weights.
+
+Run it from the project root using the existing `env_dip` environment:
+
+```bash
+source /media/xubit/e2c4041c-1834-4b48-abc5-777ef313d40b/env_dip/bin/activate
+python -m vision_workbench.web_app
+```
+
+Open <http://127.0.0.1:7862>. Images and live camera frames retain the original
+detect → select → segment/depth/distance workflow, including manual camera
+intrinsics and checkerboard calibration. For videos, the server extracts
+frames for preview so seeking does not depend on browser codec support. Select
+a start frame with the slider (arrow keys step one frame), run detection, then
+choose an object if multiple boxes are found. SAM2 initializes its mask on
+that frame; optical flow propagates the box and mask through later frames,
+without running YOLO-World again. Four result cards show the selected frame
+first and play their generated videos only after the user clicks them.
+
+Generated image results and four-stage video jobs are saved in `output/`.
+Request, model, and processing logs are written to `log/web_app.log`. Video
+processing requires `ffmpeg` with the `libvpx` VP8 encoder. Video uploads are
+limited to 512 MB; image and camera-calibration requests are limited to 25 MB.
+
+The app is modular: image, video, and camera endpoints are defined in
+`image_routes.py`, `video_routes.py`, and `camera_routes.py`; `web_app.py` is
+the application entry point.

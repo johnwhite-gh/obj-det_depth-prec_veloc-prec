@@ -1,0 +1,228 @@
+import base64
+import json
+import math
+import sys
+import threading
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+
+WORKBENCH_DIR = Path(__file__).resolve().parent
+PROJECT_DIR = WORKBENCH_DIR.parent
+OUTPUT_DIR = WORKBENCH_DIR / "output"
+LOG_DIR = WORKBENCH_DIR / "log"
+MAX_VIDEO_BYTES = 512 * 1024 * 1024
+MAX_IMAGE_REQUEST_BYTES = 25 * 1024 * 1024
+VIDEO_SESSION_TTL_SECONDS = 60 * 60
+ALLOWED_VIDEO_EXTENSIONS = {
+    ".avi", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".webm", ".wmv"
+}
+STAGES = ("detection", "segmentation", "depth", "distance")
+STAGE_LABELS = {
+    "detection": "目标检测",
+    "segmentation": "实例分割",
+    "depth": "深度估计",
+    "distance": "距离估计",
+}
+
+if str(PROJECT_DIR) not in sys.path:
+    sys.path.insert(0, str(PROJECT_DIR))
+
+import Metric_test as pipeline
+import camera_calibration as calibration
+
+
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+LOG_DIR.mkdir(parents=True, exist_ok=True)
+
+inference_lock = threading.Lock()
+yolo_model = None
+sam_model = None
+metric_model = None
+settings = {
+    "model": "yolov8s-worldv2.pt",
+    "sam_model": "sam2.1_b.pt",
+    "metric3d_repo": Path(pipeline.DEFAULT_METRIC3D_REPO),
+    "metric_model": "metric3d_vit_small",
+    "metric_checkpoint": None,
+}
+
+
+def update_settings(values):
+    settings.update(values)
+
+
+def _resolve_project_path(value):
+    path = Path(value)
+    return path if path.is_absolute() else PROJECT_DIR / path
+
+
+def load_yolo_and_sam():
+    global yolo_model, sam_model
+    with inference_lock:
+        if yolo_model is None:
+            model_path = _resolve_project_path(settings["model"])
+            yolo = pipeline.YOLO(str(model_path))
+            pipeline.SAM2.set_model_device(yolo, "cpu", "YOLO-World")
+            yolo_model = yolo
+        if sam_model is None:
+            sam_path = _resolve_project_path(settings["sam_model"])
+            sam = pipeline.SAM(str(sam_path))
+            pipeline.SAM2.set_model_device(sam, "cpu", "SAM2")
+            sam_model = sam
+    return yolo_model, sam_model
+
+
+def load_processing_models():
+    global sam_model, metric_model
+    with inference_lock:
+        if sam_model is None:
+            sam_path = _resolve_project_path(settings["sam_model"])
+            sam = pipeline.SAM(str(sam_path))
+            pipeline.SAM2.set_model_device(sam, "cpu", "SAM2")
+            sam_model = sam
+        if metric_model is None:
+            metric_model = pipeline.load_metric_model(
+                settings["metric3d_repo"],
+                settings["metric_model"],
+                settings["metric_checkpoint"],
+            )
+    return sam_model, metric_model
+
+
+def load_metric_model():
+    global metric_model
+    with inference_lock:
+        if metric_model is None:
+            metric_model = pipeline.load_metric_model(
+                settings["metric3d_repo"],
+                settings["metric_model"],
+                settings["metric_checkpoint"],
+            )
+    return metric_model
+
+
+def encode_image(image, extension=".jpg"):
+    success, encoded = cv2.imencode(extension, image)
+    if not success:
+        raise RuntimeError("无法编码处理结果图像。")
+    mime_type = "image/png" if extension == ".png" else "image/jpeg"
+    payload = base64.b64encode(encoded.tobytes()).decode("ascii")
+    return f"data:{mime_type};base64,{payload}"
+
+
+def parse_camera_params(data):
+    if not isinstance(data, dict):
+        raise ValueError("相机参数格式无效。")
+    try:
+        fx = float(data["fx"])
+        fy = float(data.get("fy", fx))
+        cx = float(data["cx"]) if data.get("cx") is not None else None
+        cy = float(data["cy"]) if data.get("cy") is not None else None
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("相机内参缺少有效的 fx、fy 或图像分辨率。") from error
+    dimensions = []
+    for key in ("image_width", "image_height"):
+        value = data.get(key)
+        if value is None:
+            dimensions.append(None)
+            continue
+        try:
+            dimension = float(value)
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"{key} 必须是正整数。") from error
+        if not math.isfinite(dimension) or not dimension.is_integer() or dimension <= 0:
+            raise ValueError(f"{key} 必须是正整数。")
+        dimensions.append(int(dimension))
+    width, height = dimensions
+    params = calibration.create_intrinsics(fx, fy, cx, cy, width, height)
+    params["method"] = str(data.get("method", "manual_intrinsics"))
+    return params
+
+
+def parse_video_fx(data, width, height):
+    if not data:
+        return 1000.0, "metric3d_canonical_default"
+    try:
+        params = json.loads(data)
+        fx = float(params["fx"])
+        calibration_width = params.get("image_width")
+        if calibration_width:
+            fx *= width / float(calibration_width)
+        if not math.isfinite(fx) or fx <= 0:
+            raise ValueError("相机焦距 fx 必须是大于 0 的有限数值。")
+        return fx, str(params.get("method", "manual_intrinsics"))
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
+        raise ValueError("相机内参格式无效或焦距无效。") from error
+
+
+def depth_frame(metric, image, mask, box, class_name, confidence, fx):
+    depth = pipeline.predict_metric_depth(metric, image, fx)
+    valid = mask & np.isfinite(depth) & (depth > 0) & (
+        depth <= pipeline.METRIC_MAX_DEPTH_METERS
+    )
+    values = depth[valid]
+    median = float(np.median(values)) if values.size else None
+    valid_scene = np.isfinite(depth) & (depth > 0) & (
+        depth <= pipeline.METRIC_MAX_DEPTH_METERS
+    )
+    display_max = (
+        max(3.0, float(np.percentile(depth[valid_scene], 95)))
+        if np.any(valid_scene)
+        else 30.0
+    )
+    depth_visual, _ = pipeline.make_depth_visualization(depth, display_max)
+    distance_label = (
+        f"{class_name} | Distance: {median:.2f} m"
+        if median is not None
+        else f"{class_name} | Distance unavailable"
+    )
+    distance_visual = detection_overlay(image, box, distance_label)
+    return depth_visual, distance_visual, median
+
+
+def detection_overlay(image, box, label, confidence=None):
+    rendered = image.copy()
+    x1, y1, x2, y2 = [int(value) for value in box]
+    color = (72, 91, 246)
+    cv2.rectangle(rendered, (x1, y1), (x2, y2), color, 2)
+    text = f"{label} {confidence:.2f}" if confidence is not None else label
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    (text_width, text_height), baseline = cv2.getTextSize(text, font, 0.65, 2)
+    label_y = max(y1, text_height + 8)
+    cv2.rectangle(
+        rendered,
+        (x1, label_y - text_height - 8),
+        (min(rendered.shape[1] - 1, x1 + text_width + 10), label_y + baseline + 3),
+        color,
+        -1,
+    )
+    cv2.putText(
+        rendered,
+        text,
+        (x1 + 5, label_y),
+        font,
+        0.65,
+        (255, 255, 255),
+        2,
+        cv2.LINE_AA,
+    )
+    return rendered
+
+
+def segmentation_overlay(image, mask):
+    rendered = image.copy()
+    tint = np.array((78, 223, 142), dtype=np.uint8)
+    rendered[mask] = (
+        rendered[mask].astype(np.float32) * 0.48
+        + tint.astype(np.float32) * 0.52
+    ).astype(np.uint8)
+    contours, _ = cv2.findContours(
+        mask.astype(np.uint8),
+        cv2.RETR_EXTERNAL,
+        cv2.CHAIN_APPROX_SIMPLE,
+    )
+    cv2.drawContours(rendered, contours, -1, (78, 223, 142), 2)
+    return rendered
