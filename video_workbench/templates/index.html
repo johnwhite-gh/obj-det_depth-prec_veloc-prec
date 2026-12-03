@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>视频目标跟踪 · Vision Lab</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #172338; --muted: #748197; --line: #e5eaf1;
+      --surface: #fff; --canvas: #f4f6fa; --blue: #4169e1;
+      --green: #16835d; --shadow: 0 12px 36px rgba(27,44,75,.07);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--canvas); color: var(--ink); font: 14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; }
+    button,input { font: inherit; }
+    button { cursor: pointer; }
+    .topbar { height: 66px; padding: 0 5vw; display:flex; align-items:center; justify-content:space-between; background:#fff; border-bottom:1px solid var(--line); }
+    .brand { display:flex; align-items:center; gap:11px; font-weight:750; letter-spacing:.04em; }
+    .brand-mark { width:34px;height:34px;display:grid;place-items:center;background:linear-gradient(145deg,#5f81f5,#3156cb);color:#fff;border-radius:11px; }
+    .brand small { display:block;color:var(--muted);font-size:10px;letter-spacing:.13em; }
+    .model-status { color:#577166;font-size:12px; }
+    main { max-width:1420px; margin:auto; padding:30px 28px 50px; }
+    .intro { display:flex;align-items:end;justify-content:space-between;gap:18px;margin-bottom:22px; }
+    h1 { margin:0 0 7px;font-size:clamp(23px,3vw,31px);letter-spacing:-.04em; }
+    .intro p { color:var(--muted);margin:0; }
+    .tag { padding:8px 13px;border:1px solid #dce5f6;border-radius:30px;background:#fff;color:#506789;font-size:12px;white-space:nowrap; }
+    .panel { background:var(--surface);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow);padding:19px;margin-bottom:18px; }
+    .panel-head { display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:13px; }
+    .panel-head h2 { font-size:15px;margin:0; }
+    .muted { color:var(--muted);font-size:12px; }
+    .source-row { display:grid;grid-template-columns:minmax(200px,1fr) minmax(260px,1.2fr) minmax(220px,.9fr);gap:14px;align-items:end; }
+    .field label { display:block;font-size:12px;font-weight:650;margin-bottom:6px; }
+    input[type=file],input[type=text],input[type=number] { width:100%;padding:10px 11px;border:1px solid #dfe5ee;border-radius:9px;background:#fff;color:var(--ink); }
+    input[type=range] { width:100%;accent-color:var(--blue); }
+    .btn { border:0;border-radius:9px;padding:10px 14px;font-weight:650; }
+    .btn-primary { background:var(--blue);color:#fff;box-shadow:0 5px 12px #4169e12e; }
+    .btn-primary:disabled { opacity:.48;cursor:not-allowed;box-shadow:none; }
+    .btn-subtle { background:#f1f4f8;color:#55647a; }
+    .file-hint { color:var(--muted);font-size:11px;margin-top:5px; }
+    .video-box { margin-top:17px;display:grid;grid-template-columns:minmax(0,1.65fr) minmax(220px,.8fr);gap:17px;align-items:center; }
+    .source-frame { width:100%;max-height:430px;display:block;object-fit:contain;background:#10131a;border-radius:12px; }
+    .frame-controls { padding:16px;background:#f7f9fc;border:1px solid #edf0f5;border-radius:12px; }
+    .frame-value { display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-bottom:7px; }
+    .frame-value strong { color:var(--blue);font-size:14px; }
+    .frame-help { margin-top:5px;color:var(--muted);font-size:11px; }
+    .prompt-row { display:grid;grid-template-columns:minmax(220px,1fr) auto;gap:10px;margin-top:15px; }
+    .detection-area { margin-top:14px;display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:14px;align-items:start; }
+    .selected-frame { width:100%;max-height:460px;object-fit:contain;background:#f5f7fa;border:1px solid var(--line);border-radius:11px; }
+    .choice-list { display:grid;gap:8px; }
+    .choice { padding:10px;border:1px solid #e4e9f1;border-radius:9px;background:#fff;text-align:left;color:var(--ink); }
+    .choice:hover,.choice.active { border-color:#9aafff;background:#f5f7ff; }
+    .choice small { display:block;color:var(--muted);margin-top:3px; }
+    .status { min-height:24px;margin-top:12px;color:var(--muted);font-size:12px; }
+    .status.error { color:#bf4545; }
+    .status.success { color:var(--green); }
+    .results-head { display:flex;justify-content:space-between;align-items:center;gap:12px;margin:20px 2px 12px; }
+    .results-head h2 { margin:0;font-size:16px; }
+    .stage-grid { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px; }
+    .stage-card { min-width:0;overflow:hidden;border:1px solid var(--line);border-radius:13px;background:#fff; }
+    .stage-title { display:flex;align-items:center;gap:8px;padding:11px 12px;border-bottom:1px solid #edf0f5; }
+    .stage-num { width:22px;height:22px;display:grid;place-items:center;background:#eff2f7;border-radius:7px;font-size:11px;font-weight:750; }
+    .stage-title strong { font-size:12px; }
+    .stage-view { position:relative;display:grid;place-items:center;min-height:180px;aspect-ratio:16/9;background:#f6f8fb; }
+    .stage-view img,.stage-view video { display:block;width:100%;height:100%;max-height:410px;object-fit:contain; }
+    .stage-view img.playable { cursor:pointer; }
+    .stage-view img.playable:hover { filter:brightness(.93); }
+    .play-hint { position:absolute;bottom:10px;left:50%;transform:translateX(-50%);padding:5px 9px;border-radius:20px;background:#172338cc;color:#fff;font-size:11px;pointer-events:none;white-space:nowrap; }
+    .stage-meta { padding:8px 11px;border-top:1px solid #edf0f5;color:var(--muted);font-size:11px; }
+    .progress-wrap { margin-top:14px; }
+    progress { width:100%;height:10px;accent-color:var(--blue); }
+    .hidden { display:none !important; }
+    @media(max-width:850px) {
+      main { padding:23px 14px 36px; }
+      .source-row { grid-template-columns:1fr 1fr; }
+      .source-row .field:first-child { grid-column:1/-1; }
+      .video-box { grid-template-columns:1fr; }
+      .detection-area { grid-template-columns:1fr; }
+      .choice-list { grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); }
+    }
+    @media(max-width:560px) {
+      .topbar { padding:0 14px; }
+      .model-status { font-size:0; }
+      .intro { display:block; }
+      .tag { display:inline-block;margin-top:12px; }
+      .panel { padding:13px; }
+      .source-row { grid-template-columns:1fr; }
+      .source-row .field:first-child { grid-column:auto; }
+      .prompt-row { grid-template-columns:1fr; }
+      .stage-grid { grid-template-columns:1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><div class="brand-mark">V</div><div>VISION LAB<small>VIDEO TRACKING WORKSPACE</small></div></div>
+    <div class="model-status">YOLO-World · SAM2 · Metric3D</div>
+  </header>
+  <main>
+    <div class="intro">
+      <div><h1>视频目标跟踪与深度估计</h1><p>先选定视频起始帧和目标，之后使用光流跟踪，不再逐帧运行 YOLO-World。</p></div>
+      <div class="tag">选帧 → 确认目标 → 跟踪并生成四路视频</div>
+    </div>
+
+    <section class="panel">
+      <div class="panel-head"><h2>01 / 视频与起始帧</h2><span class="muted">默认从第 1 帧开始</span></div>
+      <div class="source-row">
+        <div class="field"><label for="videoFile">选择视频文件</label><input id="videoFile" type="file" accept="video/*,.mp4,.mov,.avi,.mkv,.webm"><div class="file-hint">支持常见视频格式，最大 512 MB。</div></div>
+        <div class="field"><label for="prompt">目标提示词</label><input id="prompt" type="text" maxlength="300" placeholder="例如：person, red cup"></div>
+        <div class="field"><label for="fx">相机水平焦距 fx（可选）</label><input id="fx" type="number" min="0.001" step="any" placeholder="留空使用默认 1000 px"></div>
+      </div>
+      <div id="videoArea" class="video-box hidden">
+        <img id="sourceFrame" class="source-frame" alt="当前选择的视频帧">
+        <div class="frame-controls">
+          <div class="frame-value"><span>分析起始帧</span><strong id="frameLabel">第 1 帧</strong></div>
+          <input id="frameSlider" type="range" min="0" max="0" step="1" value="0" aria-label="选择视频起始帧">
+          <div class="frame-value muted"><span id="timeLabel">00:00.000</span><span id="frameCount">共 0 帧</span></div>
+          <div class="frame-help">拖动滑块快速定位；聚焦滑块后按 ← / → 逐帧微调。任务将忽略所选帧之前的内容。</div>
+          <button id="detectButton" class="btn btn-primary" type="button" disabled style="width:100%;margin-top:14px">在所选帧检测目标</button>
+        </div>
+      </div>
+      <div id="selectionArea" class="hidden">
+        <div class="results-head"><h2>02 / 选择起始目标</h2><span class="muted">未检测到时请修改提示词或起始帧重试</span></div>
+        <div class="detection-area">
+          <img id="selectedFrame" class="selected-frame" alt="选定视频帧及目标检测框">
+          <div id="choiceList" class="choice-list"></div>
+        </div>
+      </div>
+      <div id="status" class="status" role="status" aria-live="polite"></div>
+    </section>
+
+    <section id="outputPanel" class="panel hidden">
+      <div class="panel-head"><h2>03 / 处理输出</h2><span id="jobStatus" class="muted">输出图片显示所选起始帧</span></div>
+      <div class="stage-grid">
+        <article class="stage-card"><div class="stage-title"><span class="stage-num">1</span><strong>目标检测 / 跟踪框</strong></div><div class="stage-view" id="view-detection"></div><div class="stage-meta">所选帧初始化；后续帧使用光流跟踪</div></article>
+        <article class="stage-card"><div class="stage-title"><span class="stage-num">2</span><strong>SAM2 实例分割</strong></div><div class="stage-view" id="view-segmentation"></div><div class="stage-meta">起始帧提示分割；后续传播并跟踪掩膜</div></article>
+        <article class="stage-card"><div class="stage-title"><span class="stage-num">3</span><strong>Metric3D 深度图</strong></div><div class="stage-view" id="view-depth"></div><div class="stage-meta">所选帧之后的场景深度估计</div></article>
+        <article class="stage-card"><div class="stage-title"><span class="stage-num">4</span><strong>目标距离估计</strong></div><div class="stage-view" id="view-distance"></div><div class="stage-meta">跟踪框上的目标中位距离</div></article>
+      </div>
+      <div class="progress-wrap"><progress id="progress" value="0" max="1"></progress><div id="progressLabel" class="muted">等待处理…</div></div>
+    </section>
+  </main>
+  <script>
+    const $ = (selector) => document.querySelector(selector);
+    const videoFile = $("#videoFile");
+    const sourceFrame = $("#sourceFrame");
+    const frameSlider = $("#frameSlider");
+    const detectButton = $("#detectButton");
+    const statusBox = $("#status");
+    let activeFile = null;
+    let videoInfo = null;
+    let detections = [];
+    let selectedFrameIndex = 0;
+    let activeJobId = null;
+    let pollingTimer = null;
+    let framePreviewTimer = null;
+    let framePreviewRequest = 0;
+
+    function setStatus(message, kind = "") {
+      statusBox.textContent = message;
+      statusBox.className = `status ${kind}`;
+    }
+
+    function formatTimestamp(seconds) {
+      const minutes = Math.floor(seconds / 60);
+      const remainder = (seconds - minutes * 60).toFixed(3).padStart(6, "0");
+      return `${String(minutes).padStart(2, "0")}:${remainder}`;
+    }
+
+    function updateFrameReadout() {
+      selectedFrameIndex = Number(frameSlider.value);
+      $("#frameLabel").textContent = `第 ${selectedFrameIndex + 1} 帧`;
+      $("#timeLabel").textContent = formatTimestamp(selectedFrameIndex / videoInfo.fps);
+    }
+
+    function loadSourceFrame() {
+      if (!videoInfo) return;
+      const requestId = ++framePreviewRequest;
+      sourceFrame.src = `/api/video/${videoInfo.video_id}/frame/${selectedFrameIndex}?request=${requestId}`;
+    }
+
+    sourceFrame.addEventListener("error", () => {
+      if (!activeFile || !videoInfo) return;
+      const expectedSource = `/api/video/${videoInfo.video_id}/frame/${selectedFrameIndex}?request=${framePreviewRequest}`;
+      if (sourceFrame.getAttribute("src") !== expectedSource) return;
+      fetch(`/api/video/${videoInfo.video_id}`, { method: "DELETE" }).catch(() => {});
+      activeFile = null;
+      videoInfo = null;
+      videoFile.value = "";
+      detectButton.disabled = true;
+      setStatus("无法读取所选视频帧，请重新选择视频文件。", "error");
+      window.alert("无法读取所选视频帧，请重新选择视频文件。");
+    });
+
+    function seekToSliderFrame() {
+      if (!videoInfo) return;
+      updateFrameReadout();
+      if (framePreviewTimer) clearTimeout(framePreviewTimer);
+      framePreviewTimer = setTimeout(loadSourceFrame, 90);
+    }
+
+    videoFile.addEventListener("change", () => {
+      const file = videoFile.files[0];
+      if (!file) return;
+      if (file.size > 512 * 1024 * 1024) {
+        activeFile = null;
+        videoFile.value = "";
+        detectButton.disabled = true;
+        setStatus("视频文件超过 512 MB，请重新选择较小的文件。", "error");
+        window.alert("视频文件超过 512 MB，请重新选择较小的文件。");
+        return;
+      }
+      const previousSessionId = videoInfo?.video_id;
+      if (previousSessionId) fetch(`/api/video/${previousSessionId}`, { method: "DELETE" }).catch(() => {});
+      activeFile = file;
+      activeJobId = null;
+      detections = [];
+      if (pollingTimer) {
+        clearInterval(pollingTimer);
+        pollingTimer = null;
+      }
+      videoInfo = null;
+      sourceFrame.removeAttribute("src");
+      $("#selectionArea").classList.add("hidden");
+      $("#outputPanel").classList.add("hidden");
+      $("#videoArea").classList.remove("hidden");
+      detectButton.disabled = true;
+      setStatus("正在读取视频帧率和帧数…");
+      const form = new FormData();
+      form.append("video", file, file.name);
+      fetch("/api/video/info", { method: "POST", body: form })
+        .then(readJson)
+        .then((info) => {
+          if (activeFile !== file) {
+            fetch(`/api/video/${info.video_id}`, { method: "DELETE" }).catch(() => {});
+            return;
+          }
+          videoInfo = info;
+          frameSlider.min = "0";
+          frameSlider.max = String(info.total_frames - 1);
+          frameSlider.step = "1";
+          frameSlider.value = "0";
+          $("#frameCount").textContent = `共 ${info.total_frames} 帧`;
+          detectButton.disabled = false;
+          updateFrameReadout();
+          loadSourceFrame();
+          setStatus("视频已载入，默认选择第一帧。可拖动滑块粗调，再用 ← / → 逐帧微调。", "success");
+        })
+        .catch((error) => {
+          if (activeFile !== file) return;
+          activeFile = null;
+          videoFile.value = "";
+          detectButton.disabled = true;
+          setStatus(error.message, "error");
+          window.alert(`${error.message}\n请重新选择可读取的视频文件。`);
+        });
+    });
+
+    frameSlider.addEventListener("input", seekToSliderFrame);
+    frameSlider.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        event.preventDefault();
+        const delta = event.key === "ArrowLeft" ? -1 : 1;
+        frameSlider.value = String(Math.max(0, Math.min(Number(frameSlider.max), Number(frameSlider.value) + delta)));
+        seekToSliderFrame();
+      }
+    });
+
+    async function readJson(response) {
+      const text = await response.text();
+      let payload;
+      try { payload = JSON.parse(text); }
+      catch { throw new Error(`服务器响应异常（HTTP ${response.status}）。`); }
+      if (!response.ok) throw new Error(payload.error || "请求失败。");
+      return payload;
+    }
+
+    function appendFile(form, name = "video") {
+      if (!activeFile) throw new Error("请先选择视频文件。");
+      form.append(name, activeFile, activeFile.name);
+    }
+
+    function renderDetectionFrame(imageUrl, boxes) {
+      const image = new Image();
+      image.onload = () => {
+        const canvas = document.createElement("canvas");
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+        const context = canvas.getContext("2d");
+        context.drawImage(image, 0, 0);
+        boxes.forEach((item, index) => {
+          const [x1, y1, x2, y2] = item.box;
+          context.strokeStyle = "#ff535b";
+          context.lineWidth = Math.max(2, canvas.width / 500);
+          context.strokeRect(x1, y1, x2 - x1, y2 - y1);
+          context.font = `600 ${Math.max(14, canvas.width / 65)}px system-ui`;
+          const label = `${index + 1}. ${item.class_name} ${item.confidence.toFixed(2)}`;
+          const labelHeight = Math.max(23, canvas.width / 55);
+          context.fillStyle = "#e3424e";
+          context.fillRect(x1, Math.max(0, y1 - labelHeight), context.measureText(label).width + 14, labelHeight);
+          context.fillStyle = "#fff";
+          context.fillText(label, x1 + 6, Math.max(16, y1 - labelHeight / 2 + 5));
+        });
+        $("#selectedFrame").src = canvas.toDataURL("image/jpeg", .9);
+      };
+      image.src = imageUrl;
+    }
+
+    function makeChoiceList() {
+      const list = $("#choiceList");
+      list.replaceChildren();
+      detections.forEach((item, index) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "choice";
+        button.innerHTML = `${index + 1}. ${item.class_name}<small>置信度 ${(item.confidence * 100).toFixed(1)}% · 点击生成视频</small>`;
+        button.addEventListener("click", () => startProcessing(index));
+        list.append(button);
+      });
+    }
+
+    detectButton.addEventListener("click", async () => {
+      const prompt = $("#prompt").value.trim();
+      if (!activeFile || !videoInfo) {
+        window.alert("请先选择并载入视频文件。");
+        return;
+      }
+      if (!prompt) {
+        setStatus("请输入要检测的目标提示词。", "error");
+        $("#prompt").focus();
+        return;
+      }
+      detectButton.disabled = true;
+      setStatus(`正在读取第 ${Number(frameSlider.value) + 1} 帧并运行目标检测…`);
+      try {
+        const form = new FormData();
+        appendFile(form);
+        form.append("frame_index", frameSlider.value);
+        form.append("prompt", prompt);
+        const result = await readJson(await fetch("/api/detect", { method: "POST", body: form }));
+        detections = result.boxes;
+        $("#outputPanel").classList.add("hidden");
+        if (!detections.length) {
+          $("#selectionArea").classList.add("hidden");
+          setStatus(`第 ${result.frame_index + 1} 帧没有检测到“${prompt}”。请调整起始帧或提示词后重试。`, "error");
+          window.alert("当前帧没有识别到目标，请调整视频帧或重新输入提示词。");
+          return;
+        }
+        videoInfo.fps = result.fps;
+        selectedFrameIndex = result.frame_index;
+        renderDetectionFrame(result.frame_image, detections);
+        $("#selectionArea").classList.remove("hidden");
+        makeChoiceList();
+        if (detections.length === 1) {
+          setStatus(`仅检测到一个目标：${detections[0].class_name}，正在开始处理…`, "success");
+          await startProcessing(0);
+        } else {
+          setStatus(`检测到 ${detections.length} 个目标，请选择一个作为视频跟踪目标。`, "success");
+        }
+      } catch (error) {
+        setStatus(error.message, "error");
+      } finally {
+        detectButton.disabled = !activeFile || !videoInfo;
+      }
+    });
+
+    async function startProcessing(index) {
+      const selected = detections[index];
+      if (!selected || !activeFile) return;
+      document.querySelectorAll(".choice").forEach((choice, item) => choice.classList.toggle("active", item === index));
+      $("#outputPanel").classList.remove("hidden");
+      $("#progress").value = 0;
+      $("#progressLabel").textContent = "正在计算所选帧的分割和深度…";
+      $("#jobStatus").textContent = "初始化处理任务";
+      for (const stage of ["detection", "segmentation", "depth", "distance"]) {
+        const view = $(`#view-${stage}`);
+        view.replaceChildren();
+        const placeholder = document.createElement("div");
+        placeholder.className = "muted";
+        placeholder.textContent = "正在处理所选帧…";
+        view.append(placeholder);
+      }
+      setStatus("正在处理起始帧并启动后续视频跟踪…");
+
+      try {
+        const form = new FormData();
+        appendFile(form);
+        form.append("frame_index", String(selectedFrameIndex));
+        form.append("box", JSON.stringify(selected));
+        if ($("#fx").value.trim()) {
+          form.append("camera_params", JSON.stringify({ fx: Number($("#fx").value) }));
+        }
+        const result = await readJson(await fetch("/api/jobs", { method: "POST", body: form }));
+        activeJobId = result.job_id;
+        $("#progressLabel").textContent = `起始于第 ${result.start_frame + 1} 帧；忽略此前的 ${result.start_frame} 帧。`;
+        $("#jobStatus").textContent = `起始帧目标中位距离：${result.median_depth_m == null ? "不可用" : `${result.median_depth_m.toFixed(2)} m`}`;
+        for (const stage of ["detection", "segmentation", "depth", "distance"]) {
+          const view = $(`#view-${stage}`);
+          const image = document.createElement("img");
+          image.src = result.previews[stage];
+          image.alt = `${stage} 起始帧处理结果，点击播放生成视频`;
+          image.className = "playable";
+          image.dataset.stage = stage;
+          const hint = document.createElement("div");
+          hint.className = "play-hint";
+          hint.textContent = "视频生成后，点击图片播放";
+          image.addEventListener("click", () => playResultVideo(stage));
+          view.replaceChildren(image, hint);
+        }
+        if (pollingTimer) clearInterval(pollingTimer);
+        pollingTimer = setInterval(pollJob, 1200);
+        await pollJob();
+      } catch (error) {
+        $("#jobStatus").textContent = "任务启动失败";
+        setStatus(error.message, "error");
+      }
+    }
+
+    async function pollJob() {
+      if (!activeJobId) return;
+      try {
+        const result = await readJson(await fetch(`/api/jobs/${activeJobId}`));
+        const percent = result.total ? result.progress / result.total : 0;
+        $("#progress").value = percent;
+        $("#progressLabel").textContent = result.status === "complete"
+          ? `视频已生成：共处理 ${result.progress} 帧（从选定帧开始）。点击任一结果图片播放。`
+          : result.status === "failed"
+            ? `生成失败：${result.error}`
+            : `正在生成视频：${result.progress} / ${result.total} 帧`;
+        if (result.status === "complete") {
+          $("#jobStatus").textContent = "四路视频已就绪 · 点击图片播放";
+          setStatus("视频处理完成。四个结果区当前显示所选帧；点击图片后才播放对应视频。", "success");
+          clearInterval(pollingTimer);
+          pollingTimer = null;
+        } else if (result.status === "failed") {
+          $("#jobStatus").textContent = "视频生成失败";
+          setStatus(result.error, "error");
+          clearInterval(pollingTimer);
+          pollingTimer = null;
+        }
+      } catch (error) {
+        $("#jobStatus").textContent = "无法读取任务状态";
+        setStatus(error.message, "error");
+        clearInterval(pollingTimer);
+        pollingTimer = null;
+      }
+    }
+
+    async function playResultVideo(stage) {
+      if (!activeJobId) return;
+      const response = await fetch(`/api/jobs/${activeJobId}/video/${stage}`);
+      if (!response.ok) {
+        setStatus(response.status === 409 ? "视频还在生成，请稍候。" : "无法读取生成的视频。", "error");
+        return;
+      }
+      const view = $(`#view-${stage}`);
+      const video = document.createElement("video");
+      video.controls = true;
+      video.playsInline = true;
+      video.preload = "metadata";
+      video.src = `/api/jobs/${activeJobId}/video/${stage}`;
+      video.addEventListener("loadedmetadata", () => video.play().catch(() => {}), { once: true });
+      view.replaceChildren(video);
+    }
+  </script>
+</body>
+</html>
