@@ -103,8 +103,8 @@ def parse_args():
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=7862)
-    parser.add_argument("--model", default="yolov8s-worldv2.pt")
-    parser.add_argument("--sam-model", default="sam2.1_b.pt")
+    parser.add_argument("--model", default=str(shared.YOLO_WEIGHT_PATH))
+    parser.add_argument("--sam-model", default=str(shared.SAM_WEIGHT_PATH))
     parser.add_argument(
         "--metric3d-repo",
         type=Path,

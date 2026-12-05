@@ -4,6 +4,14 @@ This app combines the original image/camera interface with the video tracking
 workflow. It reuses the parent project's YOLO-World, SAM2, Metric3D, and camera
 calibration code and model weights.
 
+YOLO-World, SAM2, and Metric3D v2 weights are stored under `weight/`. Each
+weight is downloaded from its official model host the first time that model is
+needed if its file is missing; existing YOLO-World and SAM2 weights in the
+project root are copied there instead of downloaded again. A failed or
+interrupted download is reported and does not leave a partial checkpoint in
+place. Custom paths can still be passed with `--model`, `--sam-model`, and
+`--metric-checkpoint`.
+
 Run it from the project root using the existing `env_dip` environment:
 
 ```bash

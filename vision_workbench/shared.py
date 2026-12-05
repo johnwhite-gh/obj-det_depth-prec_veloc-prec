@@ -1,8 +1,13 @@
 import base64
 import json
+import logging
 import math
+import os
+import shutil
 import sys
+import tempfile
 import threading
+import urllib.request
 from pathlib import Path
 
 import cv2
@@ -11,6 +16,37 @@ import numpy as np
 
 WORKBENCH_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = WORKBENCH_DIR.parent
+WEIGHT_DIR = WORKBENCH_DIR / "weight"
+YOLO_WEIGHT_PATH = WEIGHT_DIR / "yolov8s-worldv2.pt"
+SAM_WEIGHT_PATH = WEIGHT_DIR / "sam2.1_b.pt"
+METRIC_WEIGHT_PATH = WEIGHT_DIR / "metric_depth_vit_small_800k.pth"
+MODEL_WEIGHT_URLS = {
+    "yolov8s-worldv2.pt": (
+        "https://github.com/ultralytics/assets/releases/download/"
+        "v8.3.0/yolov8s-worldv2.pt"
+    ),
+    "sam2.1_b.pt": (
+        "https://github.com/ultralytics/assets/releases/download/"
+        "v8.3.0/sam2.1_b.pt"
+    ),
+}
+METRIC_WEIGHT_URLS = {
+    "metric3d_vit_small": (
+        "metric_depth_vit_small_800k.pth",
+        "https://huggingface.co/JUGGHM/Metric3D/resolve/main/"
+        "metric_depth_vit_small_800k.pth",
+    ),
+    "metric3d_vit_large": (
+        "metric_depth_vit_large_800k.pth",
+        "https://huggingface.co/JUGGHM/Metric3D/resolve/main/"
+        "metric_depth_vit_large_800k.pth",
+    ),
+    "metric3d_vit_giant2": (
+        "metric_depth_vit_giant2_800k.pth",
+        "https://huggingface.co/JUGGHM/Metric3D/resolve/main/"
+        "metric_depth_vit_giant2_800k.pth",
+    ),
+}
 OUTPUT_DIR = WORKBENCH_DIR / "output"
 LOG_DIR = WORKBENCH_DIR / "log"
 MAX_VIDEO_BYTES = 512 * 1024 * 1024
@@ -34,6 +70,7 @@ import Metric_test as pipeline
 import camera_calibration as calibration
 
 
+logger = logging.getLogger("vision.unified.models")
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -42,8 +79,8 @@ yolo_model = None
 sam_model = None
 metric_model = None
 settings = {
-    "model": "yolov8s-worldv2.pt",
-    "sam_model": "sam2.1_b.pt",
+    "model": YOLO_WEIGHT_PATH,
+    "sam_model": SAM_WEIGHT_PATH,
     "metric3d_repo": Path(pipeline.DEFAULT_METRIC3D_REPO),
     "metric_model": "metric3d_vit_small",
     "metric_checkpoint": None,
@@ -55,8 +92,81 @@ def update_settings(values):
 
 
 def _resolve_project_path(value):
-    path = Path(value)
+    path = Path(value).expanduser()
     return path if path.is_absolute() else PROJECT_DIR / path
+
+
+def ensure_weight_file(path, url, fallback_path=None):
+    path = Path(path).expanduser().resolve()
+    if path.is_file() and path.stat().st_size > 0:
+        return path
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fallback_path = (
+        Path(fallback_path).expanduser()
+        if fallback_path is not None
+        else None
+    )
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".part",
+            delete=False,
+        ) as temporary_file:
+            temporary_path = Path(temporary_file.name)
+            if (
+                fallback_path is not None
+                and fallback_path.is_file()
+                and fallback_path.stat().st_size > 0
+            ):
+                logger.info(
+                    "copying existing model weight source=%s destination=%s",
+                    fallback_path,
+                    path,
+                )
+                shutil.copyfile(fallback_path, temporary_path)
+            else:
+                logger.info("downloading model weight url=%s destination=%s", url, path)
+                with urllib.request.urlopen(url, timeout=60) as response:
+                    shutil.copyfileobj(response, temporary_file)
+
+        if temporary_path.stat().st_size == 0:
+            raise OSError(f"下载的模型权重文件为空：{url}")
+        os.replace(temporary_path, path)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+    return path
+
+
+def metric_weight_path(model_name):
+    try:
+        filename, url = METRIC_WEIGHT_URLS[model_name]
+    except KeyError as error:
+        raise ValueError(f"不支持自动下载的 Metric3D 模型：{model_name}") from error
+    path = (
+        METRIC_WEIGHT_PATH
+        if model_name == "metric3d_vit_small"
+        else WEIGHT_DIR / filename
+    )
+    return path, url
+
+
+def _load_metric_model():
+    model_name = settings["metric_model"]
+    checkpoint_path = settings["metric_checkpoint"]
+    if checkpoint_path is None:
+        checkpoint_path, checkpoint_url = metric_weight_path(model_name)
+        checkpoint_path = ensure_weight_file(checkpoint_path, checkpoint_url)
+    else:
+        checkpoint_path = _resolve_project_path(checkpoint_path)
+    return pipeline.load_metric_model(
+        settings["metric3d_repo"],
+        model_name,
+        checkpoint_path,
+    )
 
 
 def load_yolo_and_sam():
@@ -64,11 +174,21 @@ def load_yolo_and_sam():
     with inference_lock:
         if yolo_model is None:
             model_path = _resolve_project_path(settings["model"])
+            model_url = MODEL_WEIGHT_URLS.get(model_path.name)
+            if model_url is not None:
+                model_path = ensure_weight_file(
+                    model_path, model_url, PROJECT_DIR / model_path.name
+                )
             yolo = pipeline.YOLO(str(model_path))
             pipeline.SAM2.set_model_device(yolo, "cpu", "YOLO-World")
             yolo_model = yolo
         if sam_model is None:
             sam_path = _resolve_project_path(settings["sam_model"])
+            sam_url = MODEL_WEIGHT_URLS.get(sam_path.name)
+            if sam_url is not None:
+                sam_path = ensure_weight_file(
+                    sam_path, sam_url, PROJECT_DIR / sam_path.name
+                )
             sam = pipeline.SAM(str(sam_path))
             pipeline.SAM2.set_model_device(sam, "cpu", "SAM2")
             sam_model = sam
@@ -80,15 +200,16 @@ def load_processing_models():
     with inference_lock:
         if sam_model is None:
             sam_path = _resolve_project_path(settings["sam_model"])
+            sam_url = MODEL_WEIGHT_URLS.get(sam_path.name)
+            if sam_url is not None:
+                sam_path = ensure_weight_file(
+                    sam_path, sam_url, PROJECT_DIR / sam_path.name
+                )
             sam = pipeline.SAM(str(sam_path))
             pipeline.SAM2.set_model_device(sam, "cpu", "SAM2")
             sam_model = sam
         if metric_model is None:
-            metric_model = pipeline.load_metric_model(
-                settings["metric3d_repo"],
-                settings["metric_model"],
-                settings["metric_checkpoint"],
-            )
+            metric_model = _load_metric_model()
     return sam_model, metric_model
 
 
@@ -96,11 +217,7 @@ def load_metric_model():
     global metric_model
     with inference_lock:
         if metric_model is None:
-            metric_model = pipeline.load_metric_model(
-                settings["metric3d_repo"],
-                settings["metric_model"],
-                settings["metric_checkpoint"],
-            )
+            metric_model = _load_metric_model()
     return metric_model
 
 

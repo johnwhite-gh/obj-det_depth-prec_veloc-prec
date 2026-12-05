@@ -68,6 +68,68 @@ class UnifiedWorkbenchTests(unittest.TestCase):
     def setUp(self):
         self.client = app.test_client()
 
+    def test_default_model_weights_are_stored_in_weight_directory(self):
+        self.assertEqual(shared.YOLO_WEIGHT_PATH.parent, shared.WEIGHT_DIR)
+        self.assertEqual(shared.SAM_WEIGHT_PATH.parent, shared.WEIGHT_DIR)
+        self.assertEqual(shared.settings["model"], shared.YOLO_WEIGHT_PATH)
+        self.assertEqual(shared.settings["sam_model"], shared.SAM_WEIGHT_PATH)
+        metric_path, _ = shared.metric_weight_path("metric3d_vit_small")
+        self.assertEqual(metric_path.parent, shared.WEIGHT_DIR)
+
+    def test_weight_download_is_cached_and_does_not_leave_partial_file(self):
+        with tempfile.TemporaryDirectory(prefix="model-weight-test-") as temp_dir:
+            path = Path(temp_dir) / "model.pt"
+            with patch(
+                "vision_workbench.shared.urllib.request.urlopen",
+                return_value=io.BytesIO(b"test model weight"),
+            ) as urlopen:
+                downloaded = shared.ensure_weight_file(
+                    path, "https://models.example/model.pt"
+                )
+                cached = shared.ensure_weight_file(
+                    path, "https://models.example/model.pt"
+                )
+            self.assertEqual(downloaded.read_bytes(), b"test model weight")
+
+        self.assertEqual(downloaded, path)
+        self.assertEqual(cached, path)
+        urlopen.assert_called_once()
+
+    def test_failed_weight_download_removes_temporary_file(self):
+        with tempfile.TemporaryDirectory(prefix="model-weight-test-") as temp_dir:
+            path = Path(temp_dir) / "model.pt"
+            with (
+                patch(
+                    "vision_workbench.shared.urllib.request.urlopen",
+                    side_effect=OSError("network unavailable"),
+                ),
+                self.assertRaises(OSError),
+            ):
+                shared.ensure_weight_file(
+                    path, "https://models.example/model.pt"
+                )
+
+            self.assertFalse(path.exists())
+            self.assertEqual(list(Path(temp_dir).glob(".*.part")), [])
+
+    def test_existing_weight_is_copied_before_downloading(self):
+        with tempfile.TemporaryDirectory(prefix="model-weight-test-") as temp_dir:
+            source = Path(temp_dir) / "legacy.pt"
+            destination = Path(temp_dir) / "weight" / "model.pt"
+            source.write_bytes(b"existing model weight")
+            with patch(
+                "vision_workbench.shared.urllib.request.urlopen",
+                side_effect=AssertionError("should reuse existing weight"),
+            ) as urlopen:
+                result = shared.ensure_weight_file(
+                    destination,
+                    "https://models.example/model.pt",
+                    source,
+                )
+            self.assertEqual(result.read_bytes(), b"existing model weight")
+
+        urlopen.assert_not_called()
+
     def test_existing_image_and_camera_routes_are_registered(self):
         self.assertEqual(self.client.get("/").status_code, 200)
         manual = self.client.post(
