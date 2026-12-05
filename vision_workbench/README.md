@@ -28,6 +28,19 @@ choose an object if multiple boxes are found. SAM2 initializes its mask on
 that frame; optical flow propagates the box and mask through later frames,
 without running YOLO-World again. Four result cards show the selected frame
 first and play their generated videos only after the user clicks them.
+Video jobs also estimate object position in camera XYZ coordinates from the
+tracked box center and Metric3D depth, then calculate per-axis and total
+velocity from the video frame rate. The results include an interactive
+velocity plot and a downloadable `velocity.csv`. XY positions use the supplied
+camera intrinsics `fx`, `fy`, `cx`, and `cy`; missing values default to square
+pixels and the image center as the principal point. Velocity
+accuracy depends on tracking, depth, and camera calibration. Samples without
+valid depth on both consecutive frames have blank velocity values.
+In camera mode, selecting a detected object starts per-frame optical-flow
+tracking and updates the four result cards, XYZ velocity, and processing FPS.
+The camera starts near 15 FPS and lowers its capture rate when processing
+remains below 10 FPS; frames are sampled serially so slow inference does not
+build a stale-frame queue.
 
 Generated image results and four-stage video jobs are saved in `output/`.
 Request, model, and processing logs are written to `log/web_app.log`. Video

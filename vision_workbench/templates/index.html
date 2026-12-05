@@ -139,6 +139,23 @@
     .metric strong { display: block; font-size: 15px; margin-top: 2px; }
     .download-link { color: var(--blue); text-decoration: none; font-weight: 650; }
     .download-link:hover { text-decoration: underline; }
+    .velocity-panel { margin-top: 16px; border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+    .velocity-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .velocity-head h3 { margin: 0; font-size: 13px; }
+    .velocity-chart { display: block; width: 100%; height: 300px; margin-top: 8px; }
+    .velocity-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 7px; color: var(--muted); font-size: 10px; }
+    .velocity-legend span { display: inline-flex; align-items: center; gap: 5px; }
+    .velocity-legend i { width: 9px; height: 9px; border-radius: 50%; }
+    .camera-live-panel { margin-top: 16px; border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+    .camera-live-panel h3 { margin: 0 0 8px; font-size: 13px; }
+    .camera-live-details { color: var(--muted); font-size: 11px; }
+    .camera-vector { display: block; width: min(100%, 340px); height: 240px; margin: 8px auto 0; }
+    .camera-vector text { font: 11px system-ui, sans-serif; fill: #58667c; }
+    .camera-vector .axis-x { stroke: #e3424e; }
+    .camera-vector .axis-y { stroke: #20a879; }
+    .camera-vector .axis-z { stroke: #4169e1; }
+    .camera-vector .velocity-arrow { stroke: #a15bd6; }
+    .camera-vector line { stroke-width: 2.5; }
     .hidden { display: none !important; }
     @media (max-width: 1100px) {
       .workspace { grid-template-columns: 260px minmax(0, 1fr); }
@@ -305,6 +322,46 @@
           <progress id="videoProgress" max="1" value="0" style="width:100%"></progress>
           <div id="videoProgressLabel" class="field-help">等待视频任务…</div>
         </div>
+        <section id="velocityPanel" class="velocity-panel hidden" aria-label="目标速度分析">
+          <div class="velocity-head">
+            <h3>目标速度（m/s）</h3>
+            <a id="velocityDownload" class="download-link" download="velocity.csv">下载速度 CSV</a>
+          </div>
+          <div class="field-help">X 向右、Y 向上、Z 远离相机；需相邻帧均有有效深度。XY 根据相机内参和深度投影估算。</div>
+          <canvas id="velocityChart" class="velocity-chart" role="img" aria-label="目标三轴速度和总速度折线图"></canvas>
+          <div id="velocityHint" class="field-help"></div>
+          <div class="velocity-legend">
+            <span><i style="background:#4169e1"></i>Vx</span>
+            <span><i style="background:#20a879"></i>Vy</span>
+            <span><i style="background:#ed9b40"></i>Vz</span>
+            <span><i style="background:#a15bd6"></i>总速度</span>
+          </div>
+        </section>
+        <section id="cameraLivePanel" class="camera-live-panel hidden" aria-label="相机实时速度分析">
+          <h3>相机实时速度 · <span id="cameraLiveFps">等待首帧…</span></h3>
+          <div id="cameraLiveStatus" class="camera-live-details">目标确认后开始实时跟踪。</div>
+          <div id="cameraPosition" class="camera-live-details">位置 XYZ：--</div>
+          <div id="cameraVelocity" class="camera-live-details">速度 Vx / Vy / Vz：--</div>
+          <div id="cameraSpeed" class="camera-live-details">总速度：--</div>
+          <svg class="camera-vector" viewBox="0 0 360 240" role="img" aria-label="相机坐标轴和当前速度矢量">
+            <defs>
+              <marker id="cameraAxisArrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
+                <path d="M0,0 L0,6 L7,3 z" fill="#758197"></path>
+              </marker>
+              <marker id="cameraVelocityMarker" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto">
+                <path d="M0,0 L0,6 L8,3 z" fill="#a15bd6"></path>
+              </marker>
+            </defs>
+            <line x1="180" y1="130" x2="300" y2="130" class="axis-x" marker-end="url(#cameraAxisArrow)"></line>
+            <line x1="180" y1="130" x2="180" y2="28" class="axis-y" marker-end="url(#cameraAxisArrow)"></line>
+            <line x1="180" y1="130" x2="105" y2="180" class="axis-z" marker-end="url(#cameraAxisArrow)"></line>
+            <text x="305" y="134">X</text><text x="185" y="25">Y</text><text x="91" y="190">Z</text>
+            <line id="cameraVelocityArrow" x1="180" y1="130" x2="180" y2="130" class="velocity-arrow" marker-end="url(#cameraVelocityMarker)"></line>
+            <text id="cameraVelocityLabel" x="188" y="148">速度矢量</text>
+          </svg>
+          <div class="camera-live-details">坐标：X 向右、Y 向上、Z 远离相机。矢量按 XYZ 方向投影到示意坐标轴。</div>
+          <div class="camera-live-details">相机默认以约 15 FPS 采集；处理速度持续低于 10 FPS 时会尝试降低采集帧率，实时推理不会累积待处理帧。</div>
+        </section>
       </section>
     </div>
   </main>
@@ -339,6 +396,17 @@
     let videoJobId = null;
     let videoJobComplete = false;
     let videoJobTimer = null;
+    let velocityChartRows = [];
+    let cameraAnalysisSession = null;
+    let cameraAnalysisActive = false;
+    let cameraLoopGeneration = 0;
+    let cameraFrameCallbackId = null;
+    let cameraFallbackTimer = null;
+    let cameraLastResultAt = 0;
+    let cameraProcessedFps = 0;
+    let cameraSlowSamples = 0;
+    let cameraRateChanges = 0;
+    let cameraCaptureTimestamp = 0;
     let sourceDimensions = { width: 0, height: 0 };
 
     function setStatus(message, kind = "") {
@@ -394,6 +462,7 @@
     }
 
     function stopCameraStream() {
+      stopCameraAnalysis();
       if (cameraStream) {
         cameraStream.getTracks().forEach((track) => track.stop());
         cameraStream = null;
@@ -402,6 +471,7 @@
       if (activeMediaKind === "camera") activeMediaKind = null;
       $("#stopCamera").classList.add("hidden");
       $("#startCamera").classList.remove("hidden");
+      detectButton.textContent = "开始目标检测";
       detectButton.disabled = activeMode === "camera" || !activeFile;
     }
 
@@ -443,6 +513,7 @@
     }
 
     function resetResults() {
+      stopCameraAnalysis();
       if (videoJobTimer) {
         clearInterval(videoJobTimer);
         videoJobTimer = null;
@@ -450,6 +521,9 @@
       videoJobId = null;
       videoJobComplete = false;
       $("#videoJobProgress").classList.add("hidden");
+      $("#velocityPanel").classList.add("hidden");
+      $("#cameraLivePanel").classList.add("hidden");
+      velocityChartRows = [];
       detectedBoxes = [];
       selectionHint.classList.remove("visible");
       $("#metricsRow").replaceChildren();
@@ -465,6 +539,7 @@
       $("#segmentationMeta").textContent = "SAM2 · Instance Mask";
       $("#depthMeta").textContent = "Metric3D · Depth Map";
       $("#distanceMeta").textContent = "对象掩膜内深度中位数";
+      detectButton.textContent = "开始目标检测";
       setStep("等待输入图像");
     }
 
@@ -623,8 +698,9 @@
             "camera_read_error"
           );
         }
-        captureCanvas.width = source.videoWidth;
-        captureCanvas.height = source.videoHeight;
+        const scale = Math.min(1, 960 / source.videoWidth);
+        captureCanvas.width = Math.round(source.videoWidth * scale);
+        captureCanvas.height = Math.round(source.videoHeight * scale);
       } else {
         source = imagePreview;
         if (activeMediaKind !== "image" || !activeFile || !source.naturalWidth) {
@@ -634,6 +710,9 @@
         captureCanvas.height = source.naturalHeight;
       }
       sourceDimensions = { width: captureCanvas.width, height: captureCanvas.height };
+      if (activeMediaKind === "camera") {
+        cameraCaptureTimestamp = source.currentTime;
+      }
       try {
         captureCanvas.getContext("2d").drawImage(source, 0, 0, captureCanvas.width, captureCanvas.height);
       } catch {
@@ -749,6 +828,10 @@
           await startVideoJob(target);
           return;
         }
+        if (activeMediaKind === "camera") {
+          await startCameraAnalysis(target);
+          return;
+        }
         const analysisParams = {
           box: JSON.stringify(target),
           class_name: target.class_name,
@@ -792,6 +875,200 @@
       } finally {
         isAnalyzing = false;
         detectButton.disabled = activeMode === "camera" ? !cameraStream : !activeFile;
+      }
+    }
+
+    function stopCameraAnalysis() {
+      cameraLoopGeneration += 1;
+      cameraAnalysisActive = false;
+      if (cameraFrameCallbackId !== null && videoPreview.cancelVideoFrameCallback) {
+        videoPreview.cancelVideoFrameCallback(cameraFrameCallbackId);
+      }
+      cameraFrameCallbackId = null;
+      if (cameraFallbackTimer !== null) {
+        clearTimeout(cameraFallbackTimer);
+        cameraFallbackTimer = null;
+      }
+      const sessionId = cameraAnalysisSession;
+      cameraAnalysisSession = null;
+      detectButton.textContent = "开始目标检测";
+      if (sessionId) {
+        fetch(`/api/camera/stream/${sessionId}`, { method: "DELETE" })
+          .catch((error) => console.warn("Unable to close camera analysis session:", error));
+      }
+      $("#cameraLivePanel").classList.add("hidden");
+    }
+
+    async function startCameraAnalysis(target) {
+      stopCameraAnalysis();
+      const generation = cameraLoopGeneration;
+      const frameBlob = currentFrameBlob || await getFrameBlob();
+      const result = await postFrame("/api/camera/stream", frameBlob, {
+        box: JSON.stringify(target),
+        timestamp_s: String(cameraCaptureTimestamp),
+        ...(cameraParams ? { camera_params: JSON.stringify(cameraParams) } : {}),
+      });
+      if (generation !== cameraLoopGeneration || !cameraStream) {
+        fetch(`/api/camera/stream/${result.session_id}`, { method: "DELETE" })
+          .catch((error) => console.warn("Unable to close stale camera session:", error));
+        return;
+      }
+      cameraAnalysisSession = result.session_id;
+      cameraAnalysisActive = true;
+      cameraLastResultAt = performance.now();
+      cameraProcessedFps = 0;
+      cameraSlowSamples = 0;
+      cameraRateChanges = 0;
+      $("#cameraLivePanel").classList.remove("hidden");
+      $("#metricsRow").replaceChildren();
+      renderCameraLiveResult(result, target, null);
+      detectButton.textContent = "重新识别目标";
+      setStep("相机实时跟踪");
+      setStatus(`已确认目标 ${target.class_name}，正在实时跟踪并估算三轴速度。`, "success");
+      scheduleCameraFrame(generation);
+    }
+
+    function scheduleCameraFrame(generation) {
+      if (!cameraAnalysisActive || generation !== cameraLoopGeneration) return;
+      if (videoPreview.requestVideoFrameCallback) {
+        cameraFrameCallbackId = videoPreview.requestVideoFrameCallback((_now, metadata) => {
+          cameraFrameCallbackId = null;
+          processCameraFrame(generation, metadata.mediaTime);
+        });
+      } else {
+        cameraFallbackTimer = setTimeout(() => {
+          cameraFallbackTimer = null;
+          processCameraFrame(generation, videoPreview.currentTime || performance.now() / 1000);
+        }, 50);
+      }
+    }
+
+    async function processCameraFrame(generation, timestamp) {
+      if (!cameraAnalysisActive || generation !== cameraLoopGeneration) return;
+      try {
+        const frameBlob = await getFrameBlob();
+        const result = await postFrame(
+          `/api/camera/stream/${cameraAnalysisSession}/frame`,
+          frameBlob,
+          { timestamp_s: String(timestamp) },
+        );
+        if (!cameraAnalysisActive || generation !== cameraLoopGeneration) return;
+        const now = performance.now();
+        const elapsed = (now - cameraLastResultAt) / 1000;
+        if (elapsed > 0) {
+          const measuredFps = 1 / elapsed;
+          cameraProcessedFps = cameraProcessedFps
+            ? cameraProcessedFps * 0.7 + measuredFps * 0.3
+            : measuredFps;
+        }
+        cameraLastResultAt = now;
+        renderCameraLiveResult(result, null, elapsed);
+        await adjustCameraFrameRate();
+        scheduleCameraFrame(generation);
+      } catch (error) {
+        if (generation !== cameraLoopGeneration) return;
+        setStatus(`相机实时处理失败：${error.message}`, "error");
+        setStep("相机跟踪失败");
+        stopCameraAnalysis();
+      }
+    }
+
+    function renderCameraLiveResult(result, target, elapsed) {
+      const stageLabels = {
+        detection: "实时目标检测与跟踪",
+        segmentation: "实时实例分割",
+        depth: "实时 Metric3D 深度图",
+        distance: "实时目标距离估计",
+      };
+      for (const [stage, image] of Object.entries(result.frames)) {
+        showImage($(`#${stage}Body`), image, stageLabels[stage]);
+        $(`#${stage}Card`).classList.add("complete");
+      }
+      $("#detectionMeta").textContent = target
+        ? `${target.class_name} · 实时光流跟踪`
+        : "实时光流跟踪";
+      $("#segmentationMeta").textContent = "SAM2 掩膜 · 光流传播";
+      $("#depthMeta").textContent = "Metric3D · 实时深度估计";
+      $("#distanceMeta").textContent = result.depth_m == null
+        ? "目标区域深度不可用"
+        : `目标中位距离 · ${result.depth_m.toFixed(2)} m`;
+
+      const position = result.position_xyz_m;
+      $("#cameraPosition").textContent = `位置 XYZ：${
+        position ? position.map((value) => `${value.toFixed(3)} m`).join(" / ") : "深度不可用"
+      }`;
+      const velocity = result.velocity_xyz_m_s;
+      $("#cameraVelocity").textContent = `速度 Vx / Vy / Vz：${
+        velocity ? velocity.map((value) => `${value.toFixed(3)} m/s`).join(" / ") : "等待有效相邻帧"
+      }`;
+      $("#cameraSpeed").textContent = `总速度：${
+        result.speed_m_s == null ? "--" : `${result.speed_m_s.toFixed(3)} m/s`
+      }`;
+      $("#cameraLiveFps").textContent = cameraProcessedFps
+        ? `处理 ${cameraProcessedFps.toFixed(1)} FPS`
+        : "等待下一帧…";
+      $("#cameraLiveStatus").textContent = target
+        ? `目标：${target.class_name} · ${target.confidence.toFixed(2)}`
+        : `逐帧跟踪${elapsed ? ` · 处理间隔 ${(elapsed * 1000).toFixed(0)} ms` : ""}`;
+      updateCameraVelocityArrow(velocity, result.speed_m_s);
+      $("#metricsRow").replaceChildren();
+      for (const [label, value] of [
+        ["目标", target?.class_name || "实时跟踪"],
+        ["当前速度", result.speed_m_s == null ? "等待有效深度" : `${result.speed_m_s.toFixed(3)} m/s`],
+        ["相机帧率", cameraProcessedFps ? `${cameraProcessedFps.toFixed(1)} FPS` : "计算中"],
+      ]) {
+        const metric = document.createElement("div");
+        metric.className = "metric";
+        const name = document.createElement("span");
+        name.textContent = label;
+        const reading = document.createElement("strong");
+        reading.textContent = value;
+        metric.append(name, reading);
+        $("#metricsRow").append(metric);
+      }
+    }
+
+    function updateCameraVelocityArrow(velocity, speed) {
+      const arrow = $("#cameraVelocityArrow");
+      const label = $("#cameraVelocityLabel");
+      if (!velocity || !Number.isFinite(speed) || speed <= 0) {
+        arrow.setAttribute("x2", "180");
+        arrow.setAttribute("y2", "130");
+        label.textContent = "速度矢量待测";
+        return;
+      }
+      const [vx, vy, vz] = velocity.map((value) => value / speed);
+      const projectedX = vx - vz * 0.58;
+      const projectedY = -vy + vz * 0.39;
+      const projectedLength = Math.hypot(projectedX, projectedY) || 1;
+      const magnitude = Math.min(105, Math.max(24, speed * 22));
+      arrow.setAttribute("x2", String(180 + projectedX / projectedLength * magnitude));
+      arrow.setAttribute("y2", String(130 + projectedY / projectedLength * magnitude));
+      label.textContent = `速度方向 · ${speed.toFixed(2)} m/s`;
+    }
+
+    async function adjustCameraFrameRate() {
+      if (!cameraStream || !cameraProcessedFps) return;
+      if (cameraProcessedFps >= 10) {
+        cameraSlowSamples = 0;
+        return;
+      }
+      cameraSlowSamples += 1;
+      if (cameraSlowSamples < 3 || cameraRateChanges >= 2) return;
+      const track = cameraStream.getVideoTracks()[0];
+      const currentRate = track?.getSettings().frameRate || 30;
+      const nextRate = Math.max(5, Math.min(10, Math.floor(cameraProcessedFps)));
+      if (!track || currentRate <= nextRate + 1) return;
+      try {
+        await track.applyConstraints({ frameRate: { ideal: nextRate, max: nextRate } });
+        cameraRateChanges += 1;
+        cameraSlowSamples = 0;
+        $("#sourceName").textContent =
+          `实时相机画面 · 处理速度较慢，已将采集帧率调整为 ${nextRate} FPS`;
+      } catch (error) {
+        cameraRateChanges = 2;
+        $("#cameraLiveStatus").textContent =
+          `相机帧率无法进一步降低：${error.message}；实时处理仍会跳过未处理帧。`;
       }
     }
 
@@ -879,6 +1156,7 @@
           });
           fileMetric.append(label, value);
           $("#metricsRow").append(fileMetric);
+          await showVelocityResults(result.velocity_csv);
           setStatus("四路视频已生成。点击结果图片播放，也可下载 WebM 文件。", "success");
           setStep("视频处理完成");
           clearInterval(videoJobTimer);
@@ -900,6 +1178,119 @@
         videoJobTimer = null;
       }
     }
+
+    async function showVelocityResults(csvUrl) {
+      const response = await fetch(csvUrl);
+      if (!response.ok) throw await parseResponse(response);
+      const lines = (await response.text()).trim().split(/\r?\n/);
+      const headers = lines.shift().replace(/^\uFEFF/, "").split(",");
+      const indexes = Object.fromEntries(headers.map((header, index) => [header, index]));
+      velocityChartRows = lines.map((line) => {
+        const values = line.split(",");
+        const read = (column) => {
+          const value = values[indexes[column]]?.trim();
+          return value ? Number(value) : null;
+        };
+        return {
+          time: read("time_s"),
+          vx: read("vx_m_s"),
+          vy: read("vy_m_s"),
+          vz: read("vz_m_s"),
+          speed: read("speed_m_s"),
+        };
+      });
+      $("#velocityDownload").href = csvUrl;
+      $("#velocityPanel").classList.remove("hidden");
+      const validRows = velocityChartRows.filter((row) =>
+        Number.isFinite(row.time) && Number.isFinite(row.speed)
+      );
+      $("#velocityHint").textContent = validRows.length
+        ? `共 ${validRows.length} 个有效速度采样点。`
+        : "没有可绘制的速度数据；请确认至少有两帧连续的有效深度估计。";
+      drawVelocityChart(velocityChartRows);
+    }
+
+    function drawVelocityChart(rows) {
+      const canvas = $("#velocityChart");
+      const bounds = canvas.getBoundingClientRect();
+      if (!bounds.width) return;
+      const ratio = window.devicePixelRatio || 1;
+      canvas.width = Math.round(bounds.width * ratio);
+      canvas.height = Math.round(bounds.height * ratio);
+      const context = canvas.getContext("2d");
+      context.scale(ratio, ratio);
+      const width = bounds.width;
+      const height = bounds.height;
+      const plot = { left: 48, right: width - 12, top: 12, bottom: height - 34 };
+      const series = [
+        ["vx", "#4169e1"],
+        ["vy", "#20a879"],
+        ["vz", "#ed9b40"],
+        ["speed", "#a15bd6"],
+      ];
+      const validRows = rows.filter((row) => Number.isFinite(row.time));
+      const minTime = validRows.reduce((minimum, row) => Math.min(minimum, row.time), Infinity);
+      const maxTime = validRows.reduce((maximum, row) => Math.max(maximum, row.time), -Infinity);
+      const timeSpan = maxTime > minTime ? maxTime - minTime : 1;
+      const maxSpeed = validRows.reduce(
+        (maximum, row) => series.reduce(
+          (rowMaximum, [key]) => Number.isFinite(row[key])
+            ? Math.max(rowMaximum, Math.abs(row[key]))
+            : rowMaximum,
+          maximum,
+        ),
+        0,
+      ) || 1;
+      context.font = "10px system-ui, sans-serif";
+      context.textAlign = "right";
+      context.textBaseline = "middle";
+      context.strokeStyle = "#e5eaf1";
+      context.fillStyle = "#748197";
+      for (let step = 0; step <= 4; step += 1) {
+        const y = plot.top + (plot.bottom - plot.top) * step / 4;
+        const value = maxSpeed * (1 - 2 * step / 4);
+        context.beginPath();
+        context.moveTo(plot.left, y);
+        context.lineTo(plot.right, y);
+        context.stroke();
+        context.fillText(value.toFixed(2), plot.left - 7, y);
+      }
+      context.textAlign = "center";
+      context.textBaseline = "top";
+      if (validRows.length) {
+        context.textAlign = "left";
+        context.fillText(`${minTime.toFixed(2)} s`, plot.left, plot.bottom + 3);
+        context.textAlign = "right";
+        context.fillText(`${maxTime.toFixed(2)} s`, plot.right, plot.bottom + 3);
+      }
+      context.textAlign = "center";
+      context.fillText("时间（s）", (plot.left + plot.right) / 2, plot.bottom + 16);
+      if (!validRows.length) return;
+      for (const [key, color] of series) {
+        context.beginPath();
+        context.strokeStyle = color;
+        context.lineWidth = 2;
+        let started = false;
+        for (const row of validRows) {
+          if (!Number.isFinite(row[key])) {
+            started = false;
+            continue;
+          }
+          const x = plot.left + (row.time - minTime) / timeSpan * (plot.right - plot.left);
+          const y = plot.top + (maxSpeed - row[key]) / (2 * maxSpeed) * (plot.bottom - plot.top);
+          if (started) context.lineTo(x, y);
+          else context.moveTo(x, y);
+          started = true;
+        }
+        context.stroke();
+      }
+    }
+
+    window.addEventListener("resize", () => {
+      if (!$("#velocityPanel").classList.contains("hidden")) {
+        drawVelocityChart(velocityChartRows);
+      }
+    });
 
     function playVideoStage(stage) {
       if (!videoJobId) return;
@@ -1126,7 +1517,12 @@
         if (cameraStream) cameraStream.getTracks().forEach((track) => track.stop());
         const deviceId = $("#cameraSelect").value;
         cameraStream = await navigator.mediaDevices.getUserMedia({
-          video: deviceId ? { deviceId: { exact: deviceId } } : true,
+          video: {
+            ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+            width: { ideal: 960 },
+            height: { ideal: 540 },
+            frameRate: { ideal: 15, max: 20 },
+          },
           audio: false,
         });
         activeMediaKind = "camera";
@@ -1136,7 +1532,7 @@
         videoFramePreview.classList.add("hidden");
         $("#videoFrameControls").classList.add("hidden");
         $("#mediaPreview").classList.remove("hidden");
-        $("#sourceName").textContent = "实时相机画面 · 点击“开始目标检测”分析当前帧";
+        $("#sourceName").textContent = "实时相机画面 · 输入提示词后开始检测并选择目标";
         await videoPreview.play();
         detectButton.disabled = false;
         $("#startCamera").classList.add("hidden");

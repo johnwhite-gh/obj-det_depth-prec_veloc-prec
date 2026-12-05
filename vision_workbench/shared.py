@@ -221,8 +221,13 @@ def load_metric_model():
     return metric_model
 
 
-def encode_image(image, extension=".jpg"):
-    success, encoded = cv2.imencode(extension, image)
+def encode_image(image, extension=".jpg", quality=None):
+    parameters = (
+        [cv2.IMWRITE_JPEG_QUALITY, quality]
+        if quality is not None and extension in {".jpg", ".jpeg"}
+        else []
+    )
+    success, encoded = cv2.imencode(extension, image, parameters)
     if not success:
         raise RuntimeError("无法编码处理结果图像。")
     mime_type = "image/png" if extension == ".png" else "image/jpeg"
@@ -259,20 +264,61 @@ def parse_camera_params(data):
     return params
 
 
-def parse_video_fx(data, width, height):
+def parse_video_intrinsics(data, width, height):
     if not data:
-        return 1000.0, "metric3d_canonical_default"
+        return (
+            1000.0,
+            1000.0,
+            width / 2,
+            height / 2,
+            "metric3d_canonical_default",
+        )
     try:
         params = json.loads(data)
         fx = float(params["fx"])
+        fy_value = params.get("fy")
+        fy = float(fx if fy_value is None else fy_value)
         calibration_width = params.get("image_width")
-        if calibration_width:
-            fx *= width / float(calibration_width)
-        if not math.isfinite(fx) or fx <= 0:
-            raise ValueError("相机焦距 fx 必须是大于 0 的有限数值。")
-        return fx, str(params.get("method", "manual_intrinsics"))
+        calibration_height = params.get("image_height")
+        scale_x = 1.0
+        scale_y = 1.0
+        if calibration_width is not None:
+            calibration_width = float(calibration_width)
+            if not math.isfinite(calibration_width) or calibration_width <= 0:
+                raise ValueError("标定图像宽度必须是大于 0 的有限数值。")
+            scale_x = width / calibration_width
+            scale_y = scale_x
+        if calibration_height is not None:
+            calibration_height = float(calibration_height)
+            if not math.isfinite(calibration_height) or calibration_height <= 0:
+                raise ValueError("标定图像高度必须是大于 0 的有限数值。")
+            scale_y = height / calibration_height
+        fx *= scale_x
+        fy *= scale_y
+        cx = (
+            width / 2
+            if params.get("cx") is None
+            else float(params["cx"]) * scale_x
+        )
+        cy = (
+            height / 2
+            if params.get("cy") is None
+            else float(params["cy"]) * scale_y
+        )
+        if (
+            not all(math.isfinite(value) for value in (fx, fy, cx, cy))
+            or fx <= 0
+            or fy <= 0
+        ):
+            raise ValueError("相机内参必须是有限数值且焦距大于 0。")
+        return fx, fy, cx, cy, str(params.get("method", "manual_intrinsics"))
     except (json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
         raise ValueError("相机内参格式无效或焦距无效。") from error
+
+
+def parse_video_fx(data, width, height):
+    fx, _, _, _, method = parse_video_intrinsics(data, width, height)
+    return fx, method
 
 
 def depth_frame(metric, image, mask, box, class_name, confidence, fx):

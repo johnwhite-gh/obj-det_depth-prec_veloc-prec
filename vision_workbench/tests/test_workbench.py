@@ -1,3 +1,4 @@
+import csv
 import io
 import json
 import shutil
@@ -11,7 +12,7 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
-from vision_workbench import shared, video_routes
+from vision_workbench import camera_routes, shared, video_routes
 from vision_workbench.web_app import app
 
 
@@ -75,6 +76,47 @@ class UnifiedWorkbenchTests(unittest.TestCase):
         self.assertEqual(shared.settings["sam_model"], shared.SAM_WEIGHT_PATH)
         metric_path, _ = shared.metric_weight_path("metric3d_vit_small")
         self.assertEqual(metric_path.parent, shared.WEIGHT_DIR)
+
+    def test_video_velocity_uses_metric_camera_coordinates(self):
+        position = video_routes.object_position_xyz(
+            [40, 20, 60, 40],
+            2.0,
+            intrinsics=(100, 200, 50, 50),
+        )
+        self.assertEqual(position, (0.0, 0.2, 2.0))
+        velocity = video_routes.velocity_components(
+            position,
+            (0.2, 0.0, 2.4),
+            elapsed_seconds=0.5,
+        )
+        self.assertAlmostEqual(velocity[0], 0.4)
+        self.assertAlmostEqual(velocity[1], -0.4)
+        self.assertAlmostEqual(velocity[2], 0.8)
+        self.assertAlmostEqual(velocity[3], np.sqrt(0.96))
+        self.assertIsNone(
+            video_routes.object_position_xyz(
+                [40, 20, 60, 40],
+                None,
+                intrinsics=(100, 100, 50, 50),
+            )
+        )
+
+    def test_video_intrinsics_scale_with_source_resolution(self):
+        fx, fy, cx, cy, _ = shared.parse_video_intrinsics(
+            json.dumps(
+                {
+                    "fx": 800,
+                    "fy": 600,
+                    "cx": 320,
+                    "cy": 240,
+                    "image_width": 640,
+                    "image_height": 480,
+                }
+            ),
+            width=1280,
+            height=960,
+        )
+        self.assertEqual((fx, fy, cx, cy), (1600, 1200, 640, 480))
 
     def test_weight_download_is_cached_and_does_not_leave_partial_file(self):
         with tempfile.TemporaryDirectory(prefix="model-weight-test-") as temp_dir:
@@ -140,6 +182,80 @@ class UnifiedWorkbenchTests(unittest.TestCase):
         self.assertEqual(manual.json["camera_params"]["fx"], 900)
         self.assertEqual(self.client.post("/api/camera/calibrate", data={}).status_code, 400)
         self.assertEqual(self.client.post("/api/detect", data={}).status_code, 400)
+
+    def test_camera_live_session_returns_stage_frames_and_xyz_velocity(self):
+        image = np.full((64, 64, 3), 90, dtype=np.uint8)
+        success, encoded = cv2.imencode(".jpg", image)
+        self.assertTrue(success)
+        mask = np.ones((64, 64), dtype=bool)
+        stage_images = {
+            stage: np.full((64, 64, 3), index * 50, dtype=np.uint8)
+            for index, stage in enumerate(shared.STAGES)
+        }
+
+        def fake_stages(_image, *_args):
+            return stage_images, next(depth_values)
+
+        depth_values = iter((2.0, 2.1))
+        target = {
+            "box": [8, 8, 52, 52],
+            "class_name": "object",
+            "confidence": 0.9,
+        }
+
+        def upload(timestamp):
+            return {
+                "image": (io.BytesIO(encoded.tobytes()), "frame.jpg"),
+                "box": json.dumps(target),
+                "timestamp_s": str(timestamp),
+            }
+
+        session_id = None
+        with (
+            patch("vision_workbench.shared.load_processing_models", return_value=(object(), object())),
+            patch("vision_workbench.video_routes.segmentation_for_box", return_value=mask),
+            patch("vision_workbench.video_routes.make_stage_frames", side_effect=fake_stages),
+            patch(
+                "vision_workbench.video_routes.track_selected_object",
+                return_value=([10, 8, 54, 52], mask, None),
+            ),
+        ):
+            started = self.client.post(
+                "/api/camera/stream",
+                data=upload(1.0),
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(started.status_code, 201, started.get_data(as_text=True))
+            session_id = started.json["session_id"]
+            self.assertEqual(set(started.json["frames"]), set(shared.STAGES))
+            self.assertIsNone(started.json["speed_m_s"])
+            updated = self.client.post(
+                f"/api/camera/stream/{session_id}/frame",
+                data={
+                    "image": (io.BytesIO(encoded.tobytes()), "frame.jpg"),
+                    "timestamp_s": "1.1",
+                },
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(updated.status_code, 200, updated.get_data(as_text=True))
+            self.assertAlmostEqual(updated.json["velocity_xyz_m_s"][0], 0.04, places=3)
+            self.assertAlmostEqual(updated.json["velocity_xyz_m_s"][2], 1.0, places=3)
+            self.assertGreater(updated.json["speed_m_s"], 1.0)
+            self.assertEqual(
+                self.client.delete(f"/api/camera/stream/{session_id}").status_code,
+                204,
+            )
+            self.assertEqual(
+                self.client.post(
+                    f"/api/camera/stream/{session_id}/frame",
+                    data={
+                        "image": (io.BytesIO(encoded.tobytes()), "frame.jpg"),
+                        "timestamp_s": "1.2",
+                    },
+                    content_type="multipart/form-data",
+                ).status_code,
+                404,
+            )
 
     def test_image_analysis_writes_downloadable_outputs(self):
         image = np.full((64, 64, 3), 90, dtype=np.uint8)
@@ -279,6 +395,28 @@ class UnifiedWorkbenchTests(unittest.TestCase):
                 time.sleep(0.1)
             self.assertEqual(status["status"], "complete", status)
             self.assertEqual(yolo.predict_calls, 1)
+            csv_response = self.client.get(status["velocity_csv"])
+            self.assertEqual(csv_response.status_code, 200)
+            self.assertEqual(csv_response.mimetype, "text/csv")
+            velocity_rows = list(
+                csv.reader(io.StringIO(csv_response.get_data(as_text=True).lstrip("\ufeff")))
+            )
+            csv_response.close()
+            self.assertEqual(
+                velocity_rows[0],
+                [
+                    "frame",
+                    "time_s",
+                    "x_m",
+                    "y_m",
+                    "z_m",
+                    "vx_m_s",
+                    "vy_m_s",
+                    "vz_m_s",
+                    "speed_m_s",
+                ],
+            )
+            self.assertEqual(len(velocity_rows), 4)
             for stage in shared.STAGES:
                 response = self.client.get(
                     f"/api/video/jobs/{job_id}/video/{stage}"

@@ -1,3 +1,4 @@
+import csv
 import json
 import logging
 import math
@@ -249,6 +250,29 @@ def make_stage_frames(image, box, mask, class_name, confidence, fx):
     }, median
 
 
+def object_position_xyz(box, depth_m, intrinsics):
+    if depth_m is None or not math.isfinite(depth_m) or depth_m <= 0:
+        return None
+    fx, fy, cx, cy = intrinsics
+    center_x = (box[0] + box[2]) / 2
+    center_y = (box[1] + box[3]) / 2
+    return (
+        (center_x - cx) * depth_m / fx,
+        (cy - center_y) * depth_m / fy,
+        depth_m,
+    )
+
+
+def velocity_components(previous_position, current_position, elapsed_seconds):
+    if elapsed_seconds <= 0:
+        raise ValueError("速度计算的时间间隔必须大于 0。")
+    vx, vy, vz = (
+        (current - previous) / elapsed_seconds
+        for previous, current in zip(previous_position, current_position)
+    )
+    return vx, vy, vz, math.sqrt(vx * vx + vy * vy + vz * vz)
+
+
 def update_job(job_id, **updates):
     with jobs_lock:
         job = jobs.get(job_id)
@@ -318,9 +342,11 @@ def process_video_job(
     initial_box,
     initial_mask,
     initial_frames,
+    initial_depth_m,
     class_name,
     confidence,
     fx,
+    intrinsics,
     fps,
     width,
     height,
@@ -328,10 +354,48 @@ def process_video_job(
 ):
     writers = {}
     capture = None
+    velocity_file = None
     try:
         writers = create_writers(job_dir, fps, width, height)
         for stage, writer in writers.items():
             writer.write(initial_frames[stage])
+        velocity_file = (job_dir / "velocity.csv").open(
+            "w", newline="", encoding="utf-8-sig"
+        )
+        velocity_writer = csv.writer(velocity_file)
+        velocity_writer.writerow(
+            (
+                "frame",
+                "time_s",
+                "x_m",
+                "y_m",
+                "z_m",
+                "vx_m_s",
+                "vy_m_s",
+                "vz_m_s",
+                "speed_m_s",
+            )
+        )
+        previous_position = object_position_xyz(
+            initial_box, initial_depth_m, intrinsics
+        )
+        previous_frame_index = start_frame
+        initial_position_fields = (
+            tuple(f"{value:.6f}" for value in previous_position)
+            if previous_position is not None
+            else ("", "", "")
+        )
+        velocity_writer.writerow(
+            (
+                start_frame + 1,
+                f"{start_frame / fps:.6f}",
+                *initial_position_fields,
+                "",
+                "",
+                "",
+                "",
+            )
+        )
         capture = cv2.VideoCapture(str(video_path))
         if not capture.isOpened():
             raise RuntimeError("后台处理时无法重新打开视频文件。")
@@ -362,11 +426,43 @@ def process_video_job(
                 previous_mask,
                 points,
             )
-            frame_images, _ = make_stage_frames(
+            frame_images, median_depth = make_stage_frames(
                 image, current_box, current_mask, class_name, confidence, fx
             )
             for stage, writer in writers.items():
                 writer.write(frame_images[stage])
+            current_position = object_position_xyz(
+                current_box, median_depth, intrinsics
+            )
+            velocity = (
+                velocity_components(
+                    previous_position,
+                    current_position,
+                    (frame_index + 1 - previous_frame_index) / fps,
+                )
+                if previous_position is not None and current_position is not None
+                else None
+            )
+            position_fields = (
+                tuple(f"{value:.6f}" for value in current_position)
+                if current_position is not None
+                else ("", "", "")
+            )
+            velocity_fields = (
+                tuple(f"{value:.6f}" for value in velocity)
+                if velocity is not None
+                else ("", "", "", "")
+            )
+            velocity_writer.writerow(
+                (
+                    frame_index + 2,
+                    f"{(frame_index + 1) / fps:.6f}",
+                    *position_fields,
+                    *velocity_fields,
+                )
+            )
+            previous_position = current_position
+            previous_frame_index = frame_index + 1
             previous_gray = current_gray
             previous_box = current_box
             previous_mask = current_mask
@@ -383,6 +479,8 @@ def process_video_job(
         for writer in writers.values():
             writer.release()
         writers.clear()
+        velocity_file.close()
+        velocity_file = None
         capture.release()
         capture = None
         transcode_videos(job_dir)
@@ -395,6 +493,7 @@ def process_video_job(
                 stage: f"/api/video/jobs/{job_id}/video/{stage}"
                 for stage in shared.STAGES
             },
+            velocity_csv=f"/api/video/jobs/{job_id}/velocity.csv",
         )
         logger.info(
             "video job completed id=%s start_frame=%d processed=%d",
@@ -408,6 +507,8 @@ def process_video_job(
     finally:
         for writer in writers.values():
             writer.release()
+        if velocity_file is not None:
+            velocity_file.close()
         if capture is not None:
             capture.release()
         video_path.unlink(missing_ok=True)
@@ -510,11 +611,12 @@ def start_video_job():
         confidence = float(box_data.get("confidence", 0.0))
         if not math.isfinite(confidence) or not 0 <= confidence <= 1:
             raise ValueError("目标置信度参数无效。")
-        fx, params_source = shared.parse_video_fx(
+        fx, fy, cx, cy, params_source = shared.parse_video_intrinsics(
             request.form.get("camera_params"),
             width,
             height,
         )
+        intrinsics = (fx, fy, cx, cy)
 
         shared.load_processing_models()
         with shared.inference_lock:
@@ -554,9 +656,11 @@ def start_video_job():
                 [x1, y1, x2, y2],
                 mask,
                 stage_images,
+                median_depth,
                 class_name,
                 confidence,
                 fx,
+                intrinsics,
                 info["fps"],
                 width,
                 height,
@@ -635,6 +739,26 @@ def video_job_video(job_id, stage):
     if not path.is_file():
         abort(404)
     return send_file(path, mimetype="video/webm", conditional=True)
+
+
+@video_routes.get("/api/video/jobs/<job_id>/velocity.csv")
+def video_job_velocity_csv(job_id):
+    if not valid_id(job_id):
+        abort(404)
+    with jobs_lock:
+        job = jobs.get(job_id)
+        if job is None or job["status"] != "complete":
+            abort(404)
+    path = shared.OUTPUT_DIR / f"video_{job_id}" / "velocity.csv"
+    if not path.is_file():
+        abort(404)
+    return send_file(
+        path,
+        mimetype="text/csv",
+        as_attachment=True,
+        download_name="velocity.csv",
+        conditional=True,
+    )
 
 
 @video_routes.errorhandler(413)
