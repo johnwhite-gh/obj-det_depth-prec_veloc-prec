@@ -127,11 +127,13 @@ if __name__ == "__main__":
         }
     )
     app.logger.info(
-        "starting unified web app host=%s port=%d model=%s sam_model=%s metric_model=%s",
+        "starting unified web app host=%s port=%d model=%s sam_model=%s "
+        "metric_model=%s device=%s",
         args.host,
         args.port,
         args.model,
         args.sam_model,
         args.metric_model,
+        shared.INFERENCE_DEVICE,
     )
     app.run(host=args.host, port=args.port, threaded=True)

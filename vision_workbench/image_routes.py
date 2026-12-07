@@ -80,7 +80,7 @@ def detect():
             conf=0.25,
             iou=0.7,
             imgsz=640,
-            device="cpu",
+            device=shared.INFERENCE_DEVICE,
             verbose=False,
         )
         detection = results[0]
@@ -162,7 +162,7 @@ def analyze():
             source=image,
             bboxes=[[x1, y1, x2, y2]],
             conf=0.0,
-            device="cpu",
+            device=shared.INFERENCE_DEVICE,
             verbose=False,
         )
         if (

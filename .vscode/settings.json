@@ -1,11 +1,4 @@
 {
     "python.defaultInterpreterPath": "/media/xubit/e2c4041c-1834-4b48-abc5-777ef313d40b/env_dip/bin/python",
-    "python.terminal.activateEnvironment": true,
-    "python-envs.pythonProjects": [
-        {
-            "path": ".",
-            "envManager": "ms-python.python:venv",
-            "packageManager": "ms-python.python:pip"
-        }
-    ]
+    "python.terminal.activateEnvironment": true
 }

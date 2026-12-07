@@ -1,0 +1,73 @@
+# ============================================================================
+# vision_workbench dependencies
+# Target interpreter: Python 3.12.3
+#
+# Install:
+#   python -m pip install -r requirement.txt
+#
+# The versions below are the ones used by the verified env_dip environment
+# (Python 3.11.9). They are pinned for reproducible installs; relax the pins if
+# you need a different Python/CUDA combination.
+# ============================================================================
+
+# --- Web UI -----------------------------------------------------------------
+Flask==3.1.3
+Werkzeug==3.1.9
+
+# --- Image / numerical processing -------------------------------------------
+# ultralytics and mmcv both require "opencv-python". For a GUI-less Linux
+# deployment, use opencv-python-headless instead and install the model
+# packages with --no-deps to avoid pulling opencv-python back in.
+numpy==2.4.6
+opencv-python==5.1.0.95
+Pillow==13.0.0
+
+# --- PyTorch -----------------------------------------------------------------
+# PyPI wheels are CPU builds. The verified environment uses CUDA 13.0 builds.
+# For GPU inference, install the matching wheels first, for example:
+#   python -m pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.14.1+cu130 torchvision==0.29.1+cu130
+# The already-installed +cu130 versions satisfy the pins below, so running
+# "pip install -r requirement.txt" afterwards will not replace them.
+torch==2.14.1
+torchvision==0.29.1
+
+# --- YOLO-World + SAM2 -------------------------------------------------------
+# Both models are provided by ultralytics. SAM2 is loaded from the
+# sam2.1_b.pt checkpoint; the standalone facebookresearch/sam2 package is NOT
+# required by this application.
+ultralytics==8.4.216
+
+# --- Metric3D (ViT-Small inference) ------------------------------------------
+# Metric3D itself is a local checkout, not a pip package. The default path is:
+#   C:\Users\xjrblg\coding\Metric3D
+# Use --metric3d-repo or the METRIC3D_REPO environment variable to override it.
+# timm is required by Metric3D's ConvNeXt backbone import; mmcv/mmengine are
+# required by its configuration and utility modules.
+# mmcv is distributed on PyPI as a source archive. If it cannot be built on
+# your platform, the wheel-only equivalent below provides the same "mmcv"
+# module (Metric3D only uses the Python utilities):
+#   pip install mmcv-lite==2.2.0
+mmcv==2.2.0
+mmengine==0.10.7
+timm==1.0.31
+matplotlib==3.11.2
+
+# Transitive runtime dependencies (requests, psutil, polars, PyYAML, packaging,
+# addict, yapf, huggingface_hub, safetensors, etc.) are installed automatically
+# by pip from the packages above.
+
+# --- Optional -----------------------------------------------------------------
+# Ultralytics can optionally use CLIP for custom text encoders, but YOLO-World
+# does not import it. Install only when needed (requires Git):
+# clip @ git+https://github.com/ultralytics/CLIP.git@7ffa84b3bfa40c42ecc1c77147a855e69cb2dd40
+
+# --- Non-pip system requirements ----------------------------------------------
+# 1. ffmpeg with the libvpx (VP8) encoder is required for WebM video output:
+#      winget install Gyan.FFmpeg
+#    Verify with:
+#      ffmpeg -encoders | findstr libvpx
+# 2. Model weights are downloaded on first use into vision_workbench/weight/:
+#      yolov8s-worldv2.pt
+#      sam2.1_b.pt
+#      metric_depth_vit_small_800k.pth
+#    They can also be placed there manually before starting the app.

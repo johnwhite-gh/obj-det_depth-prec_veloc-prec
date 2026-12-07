@@ -12,6 +12,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import torchvision
 
 
 WORKBENCH_DIR = Path(__file__).resolve().parent
@@ -66,11 +67,39 @@ STAGE_LABELS = {
 if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))
 
-import Metric_test as pipeline
+import vision_workbench.Metric_test as pipeline
 import camera_calibration as calibration
 
 
 logger = logging.getLogger("vision.unified.models")
+
+
+def detect_inference_device():
+    if not pipeline.torch.cuda.is_available():
+        return "cpu"
+
+    try:
+        boxes = pipeline.torch.tensor(
+            [[0.0, 0.0, 1.0, 1.0]],
+            device="cuda:0",
+        )
+        scores = pipeline.torch.tensor([1.0], device="cuda:0")
+        torchvision.ops.nms(boxes, scores, 0.5)
+        pipeline.torch.cuda.synchronize()
+    except (NotImplementedError, RuntimeError) as error:
+        logger.warning(
+            "CUDA is available but torchvision CUDA NMS failed (%s; "
+            "torch=%s, torchvision=%s); "
+            "falling back to CPU.",
+            type(error).__name__,
+            pipeline.torch.__version__,
+            torchvision.__version__,
+        )
+        return "cpu"
+    return "cuda:0"
+
+
+INFERENCE_DEVICE = detect_inference_device()
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -166,6 +195,7 @@ def _load_metric_model():
         settings["metric3d_repo"],
         model_name,
         checkpoint_path,
+        device=INFERENCE_DEVICE,
     )
 
 
@@ -180,7 +210,9 @@ def load_yolo_and_sam():
                     model_path, model_url, PROJECT_DIR / model_path.name
                 )
             yolo = pipeline.YOLO(str(model_path))
-            pipeline.SAM2.set_model_device(yolo, "cpu", "YOLO-World")
+            pipeline.SAM2.set_model_device(
+                yolo, INFERENCE_DEVICE, "YOLO-World"
+            )
             yolo_model = yolo
         if sam_model is None:
             sam_path = _resolve_project_path(settings["sam_model"])
@@ -190,7 +222,7 @@ def load_yolo_and_sam():
                     sam_path, sam_url, PROJECT_DIR / sam_path.name
                 )
             sam = pipeline.SAM(str(sam_path))
-            pipeline.SAM2.set_model_device(sam, "cpu", "SAM2")
+            pipeline.SAM2.set_model_device(sam, INFERENCE_DEVICE, "SAM2")
             sam_model = sam
     return yolo_model, sam_model
 
@@ -206,7 +238,7 @@ def load_processing_models():
                     sam_path, sam_url, PROJECT_DIR / sam_path.name
                 )
             sam = pipeline.SAM(str(sam_path))
-            pipeline.SAM2.set_model_device(sam, "cpu", "SAM2")
+            pipeline.SAM2.set_model_device(sam, INFERENCE_DEVICE, "SAM2")
             sam_model = sam
         if metric_model is None:
             metric_model = _load_metric_model()

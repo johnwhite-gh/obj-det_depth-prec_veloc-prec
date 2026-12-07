@@ -12,6 +12,12 @@ interrupted download is reported and does not leave a partial checkpoint in
 place. Custom paths can still be passed with `--model`, `--sam-model`, and
 `--metric-checkpoint`.
 
+Inference automatically uses the first CUDA GPU when PyTorch and the required
+TorchVision CUDA operators are usable; otherwise YOLO-World, SAM2, and Metric3D
+run on the CPU. If a GPU is detected but CUDA inference fails its startup
+operator check, install TorchVision built for the installed PyTorch/CUDA
+version to enable GPU inference.
+
 Run it from the project root using the existing `env_dip` environment:
 
 ```bash

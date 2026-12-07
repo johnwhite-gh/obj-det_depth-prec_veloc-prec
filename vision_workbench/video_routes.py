@@ -123,7 +123,7 @@ def segmentation_for_box(image, box):
         source=image,
         bboxes=[[x1, y1, x2, y2]],
         conf=0.0,
-        device="cpu",
+        device=shared.INFERENCE_DEVICE,
         verbose=False,
     )
     if not results or results[0].masks is None or len(results[0].masks.data) == 0:

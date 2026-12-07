@@ -44,20 +44,24 @@ class FakeYOLO:
 
     def __init__(self):
         self.predict_calls = 0
+        self.last_predict_kwargs = None
 
     def set_classes(self, _classes):
         pass
 
-    def predict(self, **_kwargs):
+    def predict(self, **kwargs):
         self.predict_calls += 1
+        self.last_predict_kwargs = kwargs
         return [SimpleNamespace(boxes=[FakeBox()])]
 
 
 class FakeSAM:
     def __init__(self, mask):
         self.mask = mask
+        self.last_predict_kwargs = None
 
-    def predict(self, **_kwargs):
+    def predict(self, **kwargs):
+        self.last_predict_kwargs = kwargs
         return [
             SimpleNamespace(
                 masks=SimpleNamespace(data=[TensorValue(self.mask)])
@@ -68,6 +72,43 @@ class FakeSAM:
 class UnifiedWorkbenchTests(unittest.TestCase):
     def setUp(self):
         self.client = app.test_client()
+
+    def test_inference_device_uses_cuda_when_available_and_cpu_otherwise(self):
+        with patch(
+            "vision_workbench.shared.pipeline.torch.cuda.is_available",
+            return_value=True,
+        ), patch(
+            "vision_workbench.shared.pipeline.torch.tensor",
+            return_value=object(),
+        ), patch(
+            "vision_workbench.shared.pipeline.torch.cuda.synchronize",
+        ), patch(
+            "vision_workbench.shared.torchvision.ops.nms",
+            return_value=object(),
+        ):
+            self.assertEqual(shared.detect_inference_device(), "cuda:0")
+        with patch(
+            "vision_workbench.shared.pipeline.torch.cuda.is_available",
+            return_value=False,
+        ):
+            self.assertEqual(shared.detect_inference_device(), "cpu")
+
+    def test_inference_device_falls_back_when_cuda_nms_is_unavailable(self):
+        with (
+            patch(
+                "vision_workbench.shared.pipeline.torch.cuda.is_available",
+                return_value=True,
+            ),
+            patch(
+                "vision_workbench.shared.pipeline.torch.tensor",
+                return_value=object(),
+            ),
+            patch(
+                "vision_workbench.shared.torchvision.ops.nms",
+                side_effect=NotImplementedError("CUDA NMS is unavailable"),
+            ),
+        ):
+            self.assertEqual(shared.detect_inference_device(), "cpu")
 
     def test_default_model_weights_are_stored_in_weight_directory(self):
         self.assertEqual(shared.YOLO_WEIGHT_PATH.parent, shared.WEIGHT_DIR)
@@ -266,6 +307,7 @@ class UnifiedWorkbenchTests(unittest.TestCase):
         fake_depth = np.full((64, 64), 2.5, dtype=np.float32)
         visualization = np.full((64, 64, 3), 120, dtype=np.uint8)
         with (
+            patch("vision_workbench.shared.INFERENCE_DEVICE", "cuda:0"),
             patch("vision_workbench.shared.load_yolo_and_sam", return_value=(yolo, sam)),
             patch("vision_workbench.shared.load_metric_model", return_value=object()),
             patch("vision_workbench.shared.pipeline.predict_metric_depth", return_value=fake_depth),
@@ -283,6 +325,7 @@ class UnifiedWorkbenchTests(unittest.TestCase):
                 content_type="multipart/form-data",
             )
             self.assertEqual(detected.status_code, 200)
+            self.assertEqual(yolo.last_predict_kwargs["device"], "cuda:0")
             analyzed = self.client.post(
                 "/api/analyze",
                 data={
@@ -293,6 +336,7 @@ class UnifiedWorkbenchTests(unittest.TestCase):
                 },
                 content_type="multipart/form-data",
             )
+        self.assertEqual(sam.last_predict_kwargs["device"], "cuda:0")
         self.assertEqual(analyzed.status_code, 200, analyzed.get_data(as_text=True))
         result_id = analyzed.json["result_id"]
         result_dir = shared.OUTPUT_DIR / f"image_{result_id}"

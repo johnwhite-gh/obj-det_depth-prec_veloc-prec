@@ -25,7 +25,8 @@ from logging_config import configure_file_logger
 
 
 DEFAULT_METRIC3D_REPO = Path(
-    "/media/xubit/e2c4041c-1834-4b48-abc5-777ef313d40b/Metric3D"
+    # "/media/xubit/e2c4041c-1834-4b48-abc5-777ef313d40b/Metric3D"
+    "C:\\Users\\xjrblg\\coding\\Metric3D"
 )
 METRIC_INPUT_SIZE = (616, 1064)
 METRIC_MAX_DEPTH_METERS = 300.0
@@ -248,7 +249,7 @@ def validate_metric3d_setup(repo_path):
     return repo_path
 
 
-def load_metric_model(repo_path, model_name, checkpoint_path):
+def load_metric_model(repo_path, model_name, checkpoint_path, device="cpu"):
     repo_path = validate_metric3d_setup(repo_path)
 
     use_official_weights = checkpoint_path is None
@@ -280,15 +281,15 @@ def load_metric_model(repo_path, model_name, checkpoint_path):
                 f"unexpected={len(load_result.unexpected_keys)}"
             )
 
-    model.to("cpu")
-    configure_metric3d_cpu_compat(model)
+    model.to(device)
+    configure_metric3d_device_compat(model)
     model.eval()
-    print(f"Metric3D 模型已加载：{model_name}，设备=CPU")
-    logger.info("loaded Metric3D model=%s device=cpu", model_name)
+    print(f"Metric3D 模型已加载：{model_name}，设备={device}")
+    logger.info("loaded Metric3D model=%s device=%s", model_name, device)
     return model
 
 
-def configure_metric3d_cpu_compat(model):
+def configure_metric3d_device_compat(model):
     decoder = model.depth_model.decoder
     depth_regressor = decoder.depth_regressor
     min_depth = decoder.min_val
@@ -357,6 +358,7 @@ def prepare_metric_input(image_bgr):
 
 def predict_metric_depth(model, image_bgr, focal_length):
     image_tensor, resize_scale, padding = prepare_metric_input(image_bgr)
+    image_tensor = image_tensor.to(next(model.parameters()).device)
     with torch.inference_mode():
         prediction, _, _ = model.inference({"input": image_tensor})
 
