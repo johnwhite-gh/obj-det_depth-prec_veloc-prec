@@ -10,8 +10,8 @@ import cv2
 import numpy as np
 from flask import Blueprint, abort, current_app, jsonify, request
 
-from . import shared
-from . import video_routes as video_processing
+import shared
+import video_routes as video_processing
 
 
 camera_routes = Blueprint("camera", __name__)

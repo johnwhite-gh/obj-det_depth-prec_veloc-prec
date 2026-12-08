@@ -17,7 +17,7 @@ import torchvision
 
 WORKBENCH_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = WORKBENCH_DIR.parent
-WEIGHT_DIR = WORKBENCH_DIR / "weight"
+WEIGHT_DIR = WORKBENCH_DIR / "weights"
 YOLO_WEIGHT_PATH = WEIGHT_DIR / "yolov8s-worldv2.pt"
 SAM_WEIGHT_PATH = WEIGHT_DIR / "sam2.1_b.pt"
 METRIC_WEIGHT_PATH = WEIGHT_DIR / "metric_depth_vit_small_800k.pth"

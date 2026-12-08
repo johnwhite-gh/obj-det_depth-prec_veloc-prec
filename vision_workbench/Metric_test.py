@@ -21,12 +21,12 @@ from camera_calibration import (
     save_intrinsics,
     scale_intrinsics_to_image,
 )
-from logging_config import configure_file_logger
+from vision_workbench.config import configure_file_logger
 
 
 DEFAULT_METRIC3D_REPO = Path(
-    # "/media/xubit/e2c4041c-1834-4b48-abc5-777ef313d40b/Metric3D"
-    "C:\\Users\\xjrblg\\coding\\Metric3D"
+    "/media/xubit/e2c4041c-1834-4b48-abc5-777ef313d40b/Metric3D"
+    # "C:\\Users\\xjrblg\\coding\\Metric3D"
 )
 METRIC_INPUT_SIZE = (616, 1064)
 METRIC_MAX_DEPTH_METERS = 300.0

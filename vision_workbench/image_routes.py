@@ -9,7 +9,7 @@ import numpy as np
 from flask import Blueprint, current_app, jsonify, request, send_file
 from werkzeug.exceptions import abort
 
-from . import shared
+import shared
 
 
 image_routes = Blueprint("image", __name__)

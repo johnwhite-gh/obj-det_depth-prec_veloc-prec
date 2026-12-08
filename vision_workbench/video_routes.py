@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 from flask import Blueprint, Response, abort, jsonify, request, send_file
 
-from . import shared
+import shared
 
 
 video_routes = Blueprint("video", __name__)

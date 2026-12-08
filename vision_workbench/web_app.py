@@ -8,7 +8,7 @@ from pathlib import Path
 from flask import Flask, g, jsonify, render_template, request
 from werkzeug.exceptions import HTTPException
 
-from . import camera_routes, image_routes, shared, video_routes
+import camera_routes, image_routes, shared, video_routes
 
 
 WORKBENCH_DIR = Path(__file__).resolve().parent
