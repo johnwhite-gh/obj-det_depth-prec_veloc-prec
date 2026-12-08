@@ -8,19 +8,7 @@ from ultralytics import SAM, YOLO
 
 from YOLOWorldtest import get_classes_from_user, get_params_from_user, print_results
 
-
-COLORS = (
-    (255, 56, 56),
-    (56, 255, 56),
-    (56, 56, 255),
-    (255, 200, 56),
-    (200, 56, 255),
-    (56, 200, 255),
-    (255, 120, 56),
-    (120, 56, 255),
-)
-VIDEO_EXTENSIONS = {".asf", ".avi", ".gif", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".ts", ".wmv"}
-
+from config import COLORS, VIDEO_EXTENSIONS
 
 def parse_args():
     parser = argparse.ArgumentParser(description="YOLO-World + SAM2 交互式目标分割工具")

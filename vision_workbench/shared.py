@@ -13,56 +13,17 @@ from pathlib import Path
 import cv2
 import numpy as np
 import torchvision
-
-
-WORKBENCH_DIR = Path(__file__).resolve().parent
-PROJECT_DIR = WORKBENCH_DIR.parent
-WEIGHT_DIR = WORKBENCH_DIR / "weights"
-YOLO_WEIGHT_PATH = WEIGHT_DIR / "yolov8s-worldv2.pt"
-SAM_WEIGHT_PATH = WEIGHT_DIR / "sam2.1_b.pt"
-METRIC_WEIGHT_PATH = WEIGHT_DIR / "metric_depth_vit_small_800k.pth"
-MODEL_WEIGHT_URLS = {
-    "yolov8s-worldv2.pt": (
-        "https://github.com/ultralytics/assets/releases/download/"
-        "v8.3.0/yolov8s-worldv2.pt"
-    ),
-    "sam2.1_b.pt": (
-        "https://github.com/ultralytics/assets/releases/download/"
-        "v8.3.0/sam2.1_b.pt"
-    ),
-}
-METRIC_WEIGHT_URLS = {
-    "metric3d_vit_small": (
-        "metric_depth_vit_small_800k.pth",
-        "https://huggingface.co/JUGGHM/Metric3D/resolve/main/"
-        "metric_depth_vit_small_800k.pth",
-    ),
-    "metric3d_vit_large": (
-        "metric_depth_vit_large_800k.pth",
-        "https://huggingface.co/JUGGHM/Metric3D/resolve/main/"
-        "metric_depth_vit_large_800k.pth",
-    ),
-    "metric3d_vit_giant2": (
-        "metric_depth_vit_giant2_800k.pth",
-        "https://huggingface.co/JUGGHM/Metric3D/resolve/main/"
-        "metric_depth_vit_giant2_800k.pth",
-    ),
-}
-OUTPUT_DIR = WORKBENCH_DIR / "output"
-LOG_DIR = WORKBENCH_DIR / "log"
-MAX_VIDEO_BYTES = 512 * 1024 * 1024
-MAX_IMAGE_REQUEST_BYTES = 25 * 1024 * 1024
-VIDEO_SESSION_TTL_SECONDS = 60 * 60
-ALLOWED_VIDEO_EXTENSIONS = {
-    ".avi", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".webm", ".wmv"
-}
-STAGES = ("detection", "segmentation", "depth", "distance")
-STAGE_LABELS = {
-    "detection": "目标检测",
-    "segmentation": "实例分割",
-    "depth": "深度估计",
-    "distance": "距离估计",
-}
+from config import (
+    PROJECT_DIR, 
+    WEIGHT_DIR, 
+    YOLO_WEIGHT_PATH, 
+    SAM_WEIGHT_PATH, 
+    METRIC_WEIGHT_PATH, 
+    MODEL_WEIGHT_URLS, 
+    METRIC_WEIGHT_URLS,
+    OUTPUT_DIR,
+    LOG_DIR,
+                )
 
 if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))

@@ -4,9 +4,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-
-IMAGE_EXTENSIONS = {".bmp", ".jpeg", ".jpg", ".png", ".tif", ".tiff"}
-
+from config import IMAGE_EXTENSIONS
 
 def create_intrinsics(fx, fy, cx, cy, width, height, **metadata):
     focal_values = (fx, fy)

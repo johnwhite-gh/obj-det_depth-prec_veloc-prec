@@ -8,19 +8,22 @@ from pathlib import Path
 from flask import Flask, g, jsonify, render_template, request
 from werkzeug.exceptions import HTTPException
 
-import camera_routes, image_routes, shared, video_routes
+import camera_routes, image_routes, video_routes, shared
+from config import (
+    WORKBENCH_DIR, LOG_DIR, OUTPUT_DIR,
+    MAX_IMAGE_REQUEST_BYTES, MAX_VIDEO_BYTES,
+    YOLO_WEIGHT_PATH, SAM_WEIGHT_PATH, DEFAULT_METRIC3D_REPO
+    )
 
-
-WORKBENCH_DIR = Path(__file__).resolve().parent
 app = Flask(__name__, template_folder=str(WORKBENCH_DIR / "templates"))
-app.config["MAX_CONTENT_LENGTH"] = shared.MAX_VIDEO_BYTES
-app.config["WORKBENCH_OUTPUT"] = shared.OUTPUT_DIR
+app.config["MAX_CONTENT_LENGTH"] = MAX_VIDEO_BYTES
+app.config["WORKBENCH_OUTPUT"] = OUTPUT_DIR
 
 app.logger.setLevel(logging.INFO)
 app.logger.propagate = False
 app.logger.handlers.clear()
 handler = RotatingFileHandler(
-    shared.LOG_DIR / "web_app.log",
+    LOG_DIR / "web_app.log",
     maxBytes=5 * 1024 * 1024,
     backupCount=5,
     encoding="utf-8",
@@ -53,7 +56,7 @@ def start_request_timer():
     if (
         request.endpoint not in video_upload_endpoints
         and request.content_length is not None
-        and request.content_length > shared.MAX_IMAGE_REQUEST_BYTES
+        and request.content_length > MAX_IMAGE_REQUEST_BYTES
     ):
         return jsonify(error="图片和相机标定请求最大支持 25 MB。"), 413
 
@@ -103,12 +106,12 @@ def parse_args():
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=7862)
-    parser.add_argument("--model", default=str(shared.YOLO_WEIGHT_PATH))
-    parser.add_argument("--sam-model", default=str(shared.SAM_WEIGHT_PATH))
+    parser.add_argument("--model", default=str(YOLO_WEIGHT_PATH))
+    parser.add_argument("--sam-model", default=str(SAM_WEIGHT_PATH))
     parser.add_argument(
         "--metric3d-repo",
         type=Path,
-        default=Path(os.environ.get("METRIC3D_REPO", shared.pipeline.DEFAULT_METRIC3D_REPO)),
+        default=Path(os.environ.get("METRIC3D_REPO", DEFAULT_METRIC3D_REPO)),
     )
     parser.add_argument("--metric-model", default="metric3d_vit_small")
     parser.add_argument("--metric-checkpoint", type=Path, default=None)

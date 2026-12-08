@@ -23,15 +23,8 @@ from camera_calibration import (
 )
 from vision_workbench.config import configure_file_logger
 
+from config import DEFAULT_METRIC3D_REPO, METRIC_INPUT_SIZE, METRIC_MAX_DEPTH_METERS, RGB_MEAN, RGB_STD
 
-DEFAULT_METRIC3D_REPO = Path(
-    "/media/xubit/e2c4041c-1834-4b48-abc5-777ef313d40b/Metric3D"
-    # "C:\\Users\\xjrblg\\coding\\Metric3D"
-)
-METRIC_INPUT_SIZE = (616, 1064)
-METRIC_MAX_DEPTH_METERS = 300.0
-RGB_MEAN = (123.675, 116.28, 103.53)
-RGB_STD = (58.395, 57.12, 57.375)
 logger = logging.getLogger("vision.metric")
 
 
