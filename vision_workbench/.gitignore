@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+log/*.log*
+output/*
+!output/.gitkeep
+weight/*
+!weight/.gitkeep
+!log/.gitkeep

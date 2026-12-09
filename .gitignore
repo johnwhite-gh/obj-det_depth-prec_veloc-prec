@@ -1,0 +1,4 @@
+log/*.log*
+*.pt*
+*.part*
+weights/clip/ViT-B-32.pt
