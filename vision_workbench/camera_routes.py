@@ -13,6 +13,7 @@ from flask import Blueprint, abort, current_app, jsonify, request
 import shared
 import video_routes as video_processing
 
+from config import VIDEO_SESSION_TTL_SECONDS
 
 camera_routes = Blueprint("camera", __name__)
 camera_sessions_lock = threading.Lock()
@@ -54,7 +55,7 @@ def get_camera_session(session_id):
         session = camera_sessions.get(session_id)
         if session is None:
             return None
-        if time.time() - session["last_access"] > shared.VIDEO_SESSION_TTL_SECONDS:
+        if time.time() - session["last_access"] > VIDEO_SESSION_TTL_SECONDS:
             del camera_sessions[session_id]
             return None
         session["last_access"] = time.time()
@@ -154,7 +155,7 @@ def start_camera_stream():
     session_id = uuid.uuid4().hex
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     with camera_sessions_lock:
-        expiry = time.time() - shared.VIDEO_SESSION_TTL_SECONDS
+        expiry = time.time() - VIDEO_SESSION_TTL_SECONDS
         expired = [
             key
             for key, value in camera_sessions.items()

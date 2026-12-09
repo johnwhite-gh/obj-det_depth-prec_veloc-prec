@@ -15,6 +15,10 @@ import numpy as np
 from flask import Blueprint, Response, abort, jsonify, request, send_file
 
 import shared
+from config import (
+    OUTPUT_DIR, ALLOWED_VIDEO_EXTENSIONS, VIDEO_SESSION_TTL_SECONDS,
+    STAGES, STAGE_LABELS
+    )
 
 
 video_routes = Blueprint("video", __name__)
@@ -82,10 +86,10 @@ def cleanup_sessions():
         expired = [
             session_id
             for session_id, session in video_sessions.items()
-            if now - session["last_access"] > shared.VIDEO_SESSION_TTL_SECONDS
+            if now - session["last_access"] > VIDEO_SESSION_TTL_SECONDS
         ]
         directories = [
-            shared.OUTPUT_DIR / f"selection_{session_id}" for session_id in expired
+            OUTPUT_DIR / f"selection_{session_id}" for session_id in expired
         ]
         for session_id in expired:
             del video_sessions[session_id]
@@ -97,7 +101,7 @@ def save_request_video(upload, job_dir, basename="source"):
     if upload is None or not upload.filename:
         raise ValueError("请先选择视频文件。")
     suffix = Path(upload.filename).suffix.lower()
-    if suffix not in shared.ALLOWED_VIDEO_EXTENSIONS:
+    if suffix not in ALLOWED_VIDEO_EXTENSIONS:
         raise ValueError("不支持此视频格式，请选择常见视频文件。")
     path = job_dir / f"{basename}{suffix}"
     upload.save(path)
@@ -282,7 +286,7 @@ def update_job(job_id, **updates):
 
 def create_writers(job_dir, fps, width, height):
     writers = {}
-    for stage in shared.STAGES:
+    for stage in STAGES:
         path = job_dir / f"{stage}_source.mp4"
         writer = cv2.VideoWriter(
             str(path),
@@ -294,7 +298,7 @@ def create_writers(job_dir, fps, width, height):
             writer.release()
             for existing in writers.values():
                 existing.release()
-            raise RuntimeError(f"无法创建{shared.STAGE_LABELS[stage]}视频。")
+            raise RuntimeError(f"无法创建{STAGE_LABELS[stage]}视频。")
         writers[stage] = writer
     return writers
 
@@ -303,7 +307,7 @@ def transcode_videos(job_dir):
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise RuntimeError("未找到 ffmpeg，无法生成浏览器可播放的视频。")
-    for stage in shared.STAGES:
+    for stage in STAGES:
         source = job_dir / f"{stage}_source.mp4"
         destination = job_dir / f"{stage}.webm"
         command = [
@@ -329,7 +333,7 @@ def transcode_videos(job_dir):
         result = subprocess.run(command, capture_output=True, text=True, check=False)
         if result.returncode != 0:
             raise RuntimeError(
-                f"{shared.STAGE_LABELS[stage]}视频编码失败：{result.stderr[-1000:]}"
+                f"{STAGE_LABELS[stage]}视频编码失败：{result.stderr[-1000:]}"
             )
         source.unlink(missing_ok=True)
 
@@ -491,7 +495,7 @@ def process_video_job(
             total=processed,
             videos={
                 stage: f"/api/video/jobs/{job_id}/video/{stage}"
-                for stage in shared.STAGES
+                for stage in STAGES
             },
             velocity_csv=f"/api/video/jobs/{job_id}/velocity.csv",
         )
@@ -518,7 +522,7 @@ def process_video_job(
 def video_info():
     cleanup_sessions()
     session_id = uuid.uuid4().hex
-    session_dir = shared.OUTPUT_DIR / f"selection_{session_id}"
+    session_dir = OUTPUT_DIR / f"selection_{session_id}"
     session_dir.mkdir()
     try:
         path, info = save_request_video(
@@ -576,14 +580,14 @@ def delete_video_session(session_id):
     with sessions_lock:
         exists = video_sessions.pop(session_id, None) is not None
     if exists:
-        shutil.rmtree(shared.OUTPUT_DIR / f"selection_{session_id}", ignore_errors=True)
+        shutil.rmtree(OUTPUT_DIR / f"selection_{session_id}", ignore_errors=True)
     return "", 204
 
 
 @video_routes.post("/api/video/jobs")
 def start_video_job():
     job_id = uuid.uuid4().hex
-    job_dir = shared.OUTPUT_DIR / f"video_{job_id}"
+    job_dir = OUTPUT_DIR / f"video_{job_id}"
     job_dir.mkdir()
     video_path = None
     try:
@@ -643,7 +647,7 @@ def start_video_job():
                 "camera_params_source": params_source,
                 "previews": {
                     stage: f"/api/video/jobs/{job_id}/preview/{stage}"
-                    for stage in shared.STAGES
+                    for stage in STAGES
                 },
             }
         worker = threading.Thread(
@@ -684,7 +688,7 @@ def start_video_job():
             median_depth_m=median_depth,
             previews={
                 stage: f"/api/video/jobs/{job_id}/preview/{stage}"
-                for stage in shared.STAGES
+                for stage in STAGES
             },
         ), 202
     except (ValueError, OSError, json.JSONDecodeError) as error:
@@ -714,12 +718,12 @@ def video_job_status(job_id):
 
 @video_routes.get("/api/video/jobs/<job_id>/preview/<stage>")
 def video_job_preview(job_id, stage):
-    if stage not in shared.STAGES or not valid_id(job_id):
+    if stage not in STAGES or not valid_id(job_id):
         abort(404)
     with jobs_lock:
         if job_id not in jobs:
             abort(404)
-    path = shared.OUTPUT_DIR / f"video_{job_id}" / f"{stage}.jpg"
+    path = OUTPUT_DIR / f"video_{job_id}" / f"{stage}.jpg"
     if not path.is_file():
         abort(404)
     return send_file(path, mimetype="image/jpeg", conditional=True)
@@ -727,7 +731,7 @@ def video_job_preview(job_id, stage):
 
 @video_routes.get("/api/video/jobs/<job_id>/video/<stage>")
 def video_job_video(job_id, stage):
-    if stage not in shared.STAGES or not valid_id(job_id):
+    if stage not in STAGES or not valid_id(job_id):
         abort(404)
     with jobs_lock:
         job = jobs.get(job_id)
@@ -735,7 +739,7 @@ def video_job_video(job_id, stage):
             abort(404)
         if job["status"] != "complete":
             return jsonify(error="视频仍在生成，请稍后重试。"), 409
-    path = shared.OUTPUT_DIR / f"video_{job_id}" / f"{stage}.webm"
+    path = OUTPUT_DIR / f"video_{job_id}" / f"{stage}.webm"
     if not path.is_file():
         abort(404)
     return send_file(path, mimetype="video/webm", conditional=True)
@@ -749,7 +753,7 @@ def video_job_velocity_csv(job_id):
         job = jobs.get(job_id)
         if job is None or job["status"] != "complete":
             abort(404)
-    path = shared.OUTPUT_DIR / f"video_{job_id}" / "velocity.csv"
+    path = OUTPUT_DIR / f"video_{job_id}" / "velocity.csv"
     if not path.is_file():
         abort(404)
     return send_file(
